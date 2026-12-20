@@ -118,6 +118,26 @@ export function MistakesView() {
             />
           ))}
         </section>
+      ) : mistakes.length === 0 ? (
+        <section className="bg-white rounded-3xl p-10 border-2 border-card-border border-b-4 text-center space-y-3">
+          <div className="inline-flex items-center justify-center w-16 h-16 rounded-3xl bg-mastered-light border-2 border-mastered/30">
+            <XiaoSiFox size={44} mood="happy" />
+          </div>
+          <h2 className="text-base sm:text-lg font-black text-slate-800">
+            错题库干干净净，还没有错题
+          </h2>
+          <p className="text-xs sm:text-sm font-semibold text-slate-500">
+            平时通过手机速传或飞书机器人丢入图片/PDF/语音，或先去「AI 闯关出题」做一次摸底吧！
+          </p>
+          <div className="pt-1 flex flex-wrap items-center justify-center gap-2.5">
+            <TactileButton variant="primary" onClick={() => setActiveTab('inbox')}>
+              前往多端收集箱
+            </TactileButton>
+            <TactileButton variant="advanced" onClick={() => setActiveTab('quiz')}>
+              去 AI 闯关摸底
+            </TactileButton>
+          </div>
+        </section>
       ) : (
         <section className="bg-white rounded-3xl p-10 border-2 border-card-border border-b-4 text-center space-y-3">
           <div className="inline-flex items-center justify-center w-16 h-16 rounded-3xl bg-pending-light border-2 border-pending/40">

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Printer, Pencil } from 'lucide-react';
+import { Printer } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { BLINDSPOT_BANK } from '../data/blindspotBank';
 import { TactileButton } from '../components/ui/TactileButton';
@@ -15,7 +15,6 @@ export function PrintView() {
   const setSelectedPrintMistakeIds = useAppStore(
     (s) => s.setSelectedPrintMistakeIds,
   );
-  const openProfileModal = useAppStore((s) => s.openProfileModal);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [paperTitle, setPaperTitle] = useState(DEFAULT_PAPER_TITLE);
@@ -106,14 +105,6 @@ export function PrintView() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <TactileButton
-            variant="surface"
-            onClick={openProfileModal}
-            className="flex-1 sm:flex-none"
-          >
-            <Pencil className="w-4 h-4 text-brand-dark" />
-            <span>同步档案</span>
-          </TactileButton>
           <TactileButton
             variant="primary"
             onClick={handlePrint}

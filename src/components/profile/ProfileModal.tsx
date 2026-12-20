@@ -22,6 +22,8 @@ export function ProfileModal() {
   const closeProfileModal = useAppStore((s) => s.closeProfileModal);
   const updateProfile = useAppStore((s) => s.updateProfile);
   const resetDemoData = useAppStore((s) => s.resetDemoData);
+  const clearBusinessData = useAppStore((s) => s.clearBusinessData);
+  const loadDemoData = useAppStore((s) => s.loadDemoData);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [name, setName] = useState(userProfile.name);
@@ -352,34 +354,53 @@ export function ProfileModal() {
           {/* 底部操作区 */}
           <div className="pt-3 border-t-2 border-card-border flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2.5">
             {confirmReset ? (
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <TactileButton
                   variant="danger"
                   size="sm"
                   onClick={() => {
-                    resetDemoData();
+                    clearBusinessData();
                     setConfirmReset(false);
                   }}
                 >
-                  确认恢复默认
+                  确认清空学习数据
                 </TactileButton>
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetDemoData();
+                    setConfirmReset(false);
+                  }}
+                  className="text-[11px] font-bold text-slate-400 hover:text-slate-700 cursor-pointer px-1.5 py-1"
+                >
+                  重置档案
+                </button>
                 <button
                   type="button"
                   onClick={() => setConfirmReset(false)}
                   className="text-xs font-bold text-slate-500 hover:text-slate-700 cursor-pointer px-2 py-1"
                 >
-                  算了
+                  取消
                 </button>
               </div>
             ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmReset(true)}
-                className="inline-flex items-center justify-center sm:justify-start gap-1.5 text-xs font-bold text-slate-400 hover:text-danger transition cursor-pointer py-1.5"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                恢复默认演示数据
-              </button>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setConfirmReset(true)}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-400 hover:text-danger transition cursor-pointer py-1.5"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  清空全部学习数据
+                </button>
+                <button
+                  type="button"
+                  onClick={loadDemoData}
+                  className="text-[11px] font-bold text-slate-300 hover:text-brand-dark transition cursor-pointer py-1.5"
+                >
+                  载入演示示例
+                </button>
+              </div>
             )}
 
             <div className="flex items-center gap-2.5">

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import {
-  MessageCircle,
+  Smartphone,
   RefreshCw,
   Copy,
   Check,
@@ -9,6 +9,8 @@ import {
   RotateCw,
   ClipboardPaste,
   Loader2,
+  ExternalLink,
+  Bot,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { pullFromWeChatEndpoint, type RawExternalInboxItem } from '../../services/aiEngine';
@@ -28,34 +30,43 @@ export function WeChatAgentBridgeCard() {
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [syncing, setSyncing] = useState(false);
-  const [showProtocol, setShowProtocol] = useState(false);
+  const [showFeishuGuide, setShowFeishuGuide] = useState(false);
   const [showImportBox, setShowImportBox] = useState(false);
   const [importText, setImportText] = useState('');
-  const [copiedKey, setCopiedKey] = useState<'token' | 'prompt' | null>(null);
+  const [copiedKey, setCopiedKey] = useState<'token' | 'capture' | 'feishu' | null>(null);
 
-  const webhookSpec = JSON.stringify(
-    {
-      token: aiConfig.webhookToken,
-      items: [
-        {
-          kind: 'photo',
-          sourceLabel: '微信 AI 智能体',
-          content: '题目文字或孩子发来的语音转写',
-          imageDataUrl: 'data:image/jpeg;base64,...（可选）',
-        },
-      ],
-    },
-    null,
-    2,
-  );
+  const captureBaseUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}${window.location.pathname}?mode=capture`
+      : '?mode=capture';
+  const captureMagicLink =
+    aiConfig.syncEndpointUrl.trim() || aiConfig.webhookToken.trim()
+      ? `${captureBaseUrl}#endpoint=${encodeURIComponent(aiConfig.syncEndpointUrl.trim())}&token=${encodeURIComponent(aiConfig.webhookToken.trim())}`
+      : captureBaseUrl;
 
-  const agentInstruction = `当我在微信给你发试卷照片、错题截图或学习反思时，请直接帮我原样整理成如下 JSON（不要多问分类，我周末回网页统一让 Gemini 批处理）：\n${webhookSpec}\n如果已配置云端收集箱 Webhook，请 POST 到：${aiConfig.syncEndpointUrl || '<你的免费云函数 URL>'}，请求头带上 X-Shiguang-Token: ${aiConfig.webhookToken}`;
+  let feishuCallbackUrl =
+    'https://shiguang-wechat-bridge.wechat-bridge.workers.dev/feishu/webhook';
+  try {
+    if (aiConfig.syncEndpointUrl.trim()) {
+      const parsed = new URL(aiConfig.syncEndpointUrl.trim());
+      feishuCallbackUrl = `${parsed.origin}/feishu/webhook`;
+    }
+  } catch {
+    // 保留默认 Worker 回调地址
+  }
 
-  const handleCopy = async (text: string, key: 'token' | 'prompt') => {
+  const handleCopy = async (text: string, key: 'token' | 'capture' | 'feishu') => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
-      pushToast(key === 'token' ? '已复制同步 Token' : '已复制微信智能体接入指令', 'success');
+      pushToast(
+        key === 'token'
+          ? '已复制同步 Token'
+          : key === 'capture'
+            ? '已复制全平台速传专属链接（含自动绑定参数）'
+            : '已复制飞书机器人回调地址',
+        'success',
+      );
       window.setTimeout(() => setCopiedKey(null), 1800);
     } catch {
       pushToast('复制失败，请手动选中复制', 'warning');
@@ -64,7 +75,7 @@ export function WeChatAgentBridgeCard() {
 
   const handleManualSync = async () => {
     if (!aiConfig.syncEndpointUrl.trim()) {
-      pushToast('请先填写云端同步 URL，或直接点下方「模拟微信智能体推送」体验', 'warning');
+      pushToast('请先填写云端同步接口 URL', 'warning');
       return;
     }
     setSyncing(true);
@@ -76,8 +87,8 @@ export function WeChatAgentBridgeCard() {
       const added = addInboxItems(pulled);
       pushToast(
         added > 0
-          ? `已从微信 AI 智能体同步 ${added} 条新资料！`
-          : '已连接同步接口，暂无新的微信投递资料',
+          ? `已从云端收集箱同步 ${added} 条新资料！`
+          : '已连接云端收集箱，暂无新投递资料',
         added > 0 ? 'success' : 'info',
       );
     } catch (err) {
@@ -90,44 +101,13 @@ export function WeChatAgentBridgeCard() {
     }
   };
 
-  const handleSimulateWeChatPush = () => {
-    const samples = [
-      {
-        kind: 'photo' as const,
-        content:
-          '【微信智能体转入】一个长方体鱼缸，长 8dm、宽 5dm、高 6dm（无盖），做这个鱼缸至少需要多少平方分米玻璃？孩子算成了 6 个面。',
-      },
-      {
-        kind: 'text' as const,
-        content:
-          '【微信智能体转入】串联电路中，如果一个开关断开，两盏小灯泡会同时熄灭吗？（初中物理超前预习笔记）',
-      },
-      {
-        kind: 'voice' as const,
-        content:
-          '今天睡前跟孩子聊完，发现做 PET 阅读时先看题干划关键词再去定位，正确率提高好多。',
-      },
-    ];
-    const pick = samples[Math.floor(Math.random() * samples.length)];
-    addInboxItem({
-      id: `wx_sim_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-      kind: pick.kind,
-      sourceChannel: 'wechat_agent',
-      sourceLabel: '微信 AI 智能体',
-      content: pick.content,
-      createdAt: getToday(),
-    });
-    pushToast('已模拟收到 1 条来自「微信 AI 智能体」的投递！', 'info');
-  };
-
   const handleImportWeChatPayload = () => {
     const raw = importText.trim();
     if (!raw) {
-      pushToast('请先粘贴微信智能体返回的 JSON 或聊天内容', 'warning');
+      pushToast('请先粘贴 JSON 或聊天文本内容', 'warning');
       return;
     }
 
-    // 优先按 JSON 解析，失败则按纯文本条目入队
     if (raw.startsWith('{') || raw.startsWith('[')) {
       try {
         const parsed = JSON.parse(raw) as
@@ -135,21 +115,26 @@ export function WeChatAgentBridgeCard() {
           | { items?: RawExternalInboxItem[] };
         const arr = Array.isArray(parsed) ? parsed : (parsed.items ?? []);
         const valid = arr
-          .filter((entry) => Boolean(entry.content?.trim() || entry.imageDataUrl))
+          .filter((entry) =>
+            Boolean(entry.content?.trim() || entry.imageDataUrl || entry.attachmentDataUrl),
+          )
           .map((entry, idx) => ({
-            id: entry.id || `wx_imp_${Date.now()}_${idx}`,
+            id: entry.id || `ext_imp_${Date.now()}_${idx}`,
             kind: entry.kind ?? (entry.imageDataUrl ? 'photo' : 'text'),
-            sourceChannel: 'wechat_agent' as const,
-            sourceLabel: entry.sourceLabel?.trim() || '微信 AI 智能体',
+            sourceChannel: 'quick_capture' as const,
+            sourceLabel: entry.sourceLabel?.trim() || '外部导入',
             content: entry.content?.trim() || '',
             imageDataUrl: entry.imageDataUrl,
+            attachmentDataUrl: entry.attachmentDataUrl,
+            attachmentName: entry.attachmentName,
+            attachmentMimeType: entry.attachmentMimeType,
             createdAt: entry.createdAt || getToday(),
           }));
         if (valid.length > 0) {
           addInboxItems(valid);
           setImportText('');
           setShowImportBox(false);
-          pushToast(`成功导入 ${valid.length} 条微信智能体资料！`, 'success');
+          pushToast(`成功导入 ${valid.length} 条资料！`, 'success');
           return;
         }
       } catch {
@@ -158,16 +143,16 @@ export function WeChatAgentBridgeCard() {
     }
 
     addInboxItem({
-      id: `wx_txt_${Date.now()}`,
+      id: `ext_txt_${Date.now()}`,
       kind: 'text',
-      sourceChannel: 'wechat_agent',
-      sourceLabel: '微信转发导入',
+      sourceChannel: 'text',
+      sourceLabel: '粘贴文本导入',
       content: raw,
       createdAt: getToday(),
     });
     setImportText('');
     setShowImportBox(false);
-    pushToast('已按微信转发文本导入收集箱！', 'success');
+    pushToast('已按文本导入收集箱！', 'success');
   };
 
   return (
@@ -175,19 +160,19 @@ export function WeChatAgentBridgeCard() {
       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
         <div className="flex items-start gap-3">
           <div className="w-10 h-10 rounded-2xl bg-mastered-light border border-mastered/35 flex items-center justify-center shrink-0">
-            <MessageCircle className="w-5 h-5 text-mastered-dark" />
+            <Smartphone className="w-5 h-5 text-mastered-dark" />
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm sm:text-base font-black text-slate-800">
-                微信 AI 智能体直传桥接（免开网页收集）
+                全平台速传 &amp; 飞书机器人桥接
               </h2>
               <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-mastered-light text-mastered-dark border border-mastered/30">
-                推荐主入口
+                iOS / Android / PC 通用
               </span>
             </div>
             <p className="text-xs font-semibold text-slate-500 mt-1 leading-relaxed">
-              平时拍照/语音直接发给你的微信 AI 智能体暂存，周末打开本网页自动拉取并由 <strong>Gemini</strong> 批量结构化入库。
+              支持 <strong>拍照、选图、PDF（≤4MB）、语音录音、文字灵感</strong> 随手投递到 Cloudflare 云端收集箱，周末打开本页自动拉取并由 <strong>Gemini</strong> 批量结构化整理。
             </p>
           </div>
         </div>
@@ -201,14 +186,14 @@ export function WeChatAgentBridgeCard() {
               htmlFor="wx-sync-url"
               className="block text-[11px] font-extrabold text-slate-600 mb-1"
             >
-              免费云端同步接口 URL（P2 接入 Cloudflare / Netlify / Supabase）
+              Cloudflare Worker 同步接口 URL
             </label>
             <input
               id="wx-sync-url"
               type="url"
               value={aiConfig.syncEndpointUrl}
               onChange={(e) => updateAIConfig({ syncEndpointUrl: e.target.value })}
-              placeholder="https://your-site.netlify.app/.netlify/functions/inbox"
+              placeholder="https://shiguang-wechat-bridge.wechat-bridge.workers.dev/api/inbox"
               className="w-full min-h-[40px] rounded-xl border-2 border-card-border bg-white px-3 text-xs font-bold text-slate-700 focus:outline-none focus:border-mastered"
             />
           </div>
@@ -257,7 +242,7 @@ export function WeChatAgentBridgeCard() {
               onChange={(e) => updateAIConfig({ autoPullWeChat: e.target.checked })}
               className="w-4 h-4 accent-mastered cursor-pointer"
             />
-            <span>打开收集箱时自动拉取微信智能体新资料</span>
+            <span>打开收集箱时自动拉取云端新资料</span>
           </label>
 
           <TactileButton
@@ -272,21 +257,35 @@ export function WeChatAgentBridgeCard() {
             ) : (
               <RefreshCw className="w-3.5 h-3.5" />
             )}
-            立即同步微信投递
+            立即同步云端收集箱
           </TactileButton>
         </div>
       </div>
 
-      {/* 本地即刻体验 + 导入微信记录 */}
+      {/* 主推操作：全平台速传链接 + 预览 + 粘贴导入 + 飞书配置 */}
       <div className="flex flex-wrap gap-2">
         <TactileButton
           variant="success"
           size="sm"
           className="min-h-[42px]"
-          onClick={handleSimulateWeChatPush}
+          onClick={() => void handleCopy(captureMagicLink, 'capture')}
         >
-          <MessageCircle className="w-4 h-4" />
-          模拟微信智能体推送
+          {copiedKey === 'capture' ? (
+            <Check className="w-4 h-4" />
+          ) : (
+            <Copy className="w-4 h-4" />
+          )}
+          复制手机速传链接
+        </TactileButton>
+
+        <TactileButton
+          variant="surface"
+          size="sm"
+          className="min-h-[42px]"
+          onClick={() => window.open(captureMagicLink, '_blank', 'noopener,noreferrer')}
+        >
+          <ExternalLink className="w-4 h-4 text-brand-dark" />
+          打开速传页预览
         </TactileButton>
 
         <TactileButton
@@ -295,17 +294,18 @@ export function WeChatAgentBridgeCard() {
           className="min-h-[42px]"
           onClick={() => setShowImportBox((v) => !v)}
         >
-          <ClipboardPaste className="w-4 h-4 text-brand-dark" />
-          粘贴微信内容 / JSON 导入
+          <ClipboardPaste className="w-4 h-4 text-slate-600" />
+          粘贴导入
         </TactileButton>
 
         <button
           type="button"
-          onClick={() => setShowProtocol((v) => !v)}
-          className="min-h-[42px] px-3 rounded-2xl text-xs font-extrabold text-slate-500 hover:bg-canvas inline-flex items-center gap-1 cursor-pointer ml-auto"
+          onClick={() => setShowFeishuGuide((v) => !v)}
+          className="min-h-[42px] px-3 rounded-2xl text-xs font-extrabold text-brand-dark hover:bg-brand-light inline-flex items-center gap-1 cursor-pointer ml-auto"
         >
-          <span>{showProtocol ? '收起' : '查看'}接入指令</span>
-          {showProtocol ? (
+          <Bot className="w-4 h-4" />
+          <span>{showFeishuGuide ? '收起' : '飞书'}机器人配置</span>
+          {showFeishuGuide ? (
             <ChevronUp className="w-4 h-4" />
           ) : (
             <ChevronDown className="w-4 h-4" />
@@ -320,7 +320,7 @@ export function WeChatAgentBridgeCard() {
             value={importText}
             onChange={(e) => setImportText(e.target.value)}
             rows={3}
-            placeholder="把微信智能体整理的 JSON（或整段聊天记录）粘贴到这里，一键入队..."
+            placeholder="粘贴 JSON 或整段聊天文字到这里，一键导入队列..."
             className="w-full rounded-xl border-2 border-card-border bg-white p-3 text-xs font-semibold text-slate-700 focus:outline-none focus:border-brand resize-y"
           />
           <div className="flex justify-end gap-2">
@@ -338,29 +338,33 @@ export function WeChatAgentBridgeCard() {
         </div>
       )}
 
-      {/* 给微信 AI 智能体的接入指令与 JSON 协议 */}
-      {showProtocol && (
-        <div className="rounded-2xl border-2 border-dashed border-mastered/40 bg-mastered-light/30 p-3.5 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-black text-mastered-dark">
-              可直接复制给你的微信 AI 智能体（扣子 / Dify / 企业微信 / iOS 快捷指令）
-            </span>
+      {/* 飞书个人免费机器人配置指引 */}
+      {showFeishuGuide && (
+        <div className="rounded-2xl border-2 border-dashed border-brand/35 bg-brand-light/30 p-3.5 space-y-2.5 text-xs font-semibold text-slate-700">
+          <div className="font-black text-brand-dark">
+            飞书免费个人机器人（支持 iOS / Android / PC 发图、PDF、语音、文字）
+          </div>
+          <ol className="list-decimal pl-4 space-y-1 leading-relaxed text-[11px] sm:text-xs">
+            <li>登录飞书开放平台（open.feishu.cn）创建企业自建应用（个人免费团队可用）。</li>
+            <li>开启「机器人」能力，并添加事件订阅 <code className="px-1 bg-white rounded">im.message.receive_v1</code>。</li>
+            <li>事件订阅回调地址填写下方 URL：</li>
+          </ol>
+          <div className="flex items-center gap-2 bg-white border border-card-border rounded-xl p-2">
+            <code className="flex-1 min-w-0 truncate text-[11px] font-mono font-bold text-slate-700">
+              {feishuCallbackUrl}
+            </code>
             <button
               type="button"
-              onClick={() => handleCopy(agentInstruction, 'prompt')}
-              className="min-h-[32px] px-2.5 rounded-xl bg-white border border-mastered/40 text-mastered-dark text-[11px] font-black inline-flex items-center gap-1 cursor-pointer hover:bg-mastered-light"
+              onClick={() => void handleCopy(feishuCallbackUrl, 'feishu')}
+              className="min-h-[30px] px-2.5 rounded-lg bg-brand-light text-brand-dark text-[11px] font-black inline-flex items-center gap-1 cursor-pointer shrink-0"
             >
-              {copiedKey === 'prompt' ? (
-                <Check className="w-3.5 h-3.5" />
-              ) : (
-                <Copy className="w-3.5 h-3.5" />
-              )}
-              复制接入指令
+              {copiedKey === 'feishu' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+              复制
             </button>
           </div>
-          <pre className="p-3 rounded-xl bg-slate-900 text-emerald-200 text-[11px] overflow-x-auto leading-relaxed">
-            {webhookSpec}
-          </pre>
+          <p className="text-[11px] text-amber-900 bg-pending-light border border-pending/40 rounded-xl p-2 leading-relaxed">
+            <strong>网络提示：</strong>由于飞书国内服务器访问 <code>*.workers.dev</code> 可能存在波动，如校验地址超时，可在飞书后台改用官方「WebSocket 长连接」模式（无需公网域名），或绑定国内可达回调域名；平时用上方「复制手机速传链接」放到手机桌面/微信浮窗则零限制即刻可用。
+          </p>
         </div>
       )}
     </section>

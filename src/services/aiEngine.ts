@@ -121,7 +121,7 @@ function buildSystemPrompt(ctx: OrganizeContext): string {
 参考知识底座（格式：id|体系|年级|模块|名称）：
 ${kpSummary}
 
-请将用户提交的多条收集箱原始资料（可能是文字、题干、试卷照片或日常感悟）批量结构化整理，严格输出 JSON 对象（不要有多余说明文字），格式如下：
+请将用户提交的多条收集箱原始资料（可能是文字、题干、试卷照片、PDF 试卷或语音录音/日常感悟）批量结构化整理，严格输出 JSON 对象（不要有多余说明文字），格式如下：
 {
   "mistakes": [
     {
@@ -157,9 +157,11 @@ ${kpSummary}
   ]
 }
 规则：
-1. 纯感悟、反思、方法总结归入 reflections；具体题目、作业图、错题笔记归入 mistakes。
+1. 纯感悟、反思、方法总结归入 reflections；具体题目、作业图、PDF 错题、错题笔记归入 mistakes。
 2. 若题目属于高于当前年级（${ctx.userProfile.currentGrade}）的学段内容（如初中物理/化学、KET/PET、高中先修），请将 isAdvanced 设为 true 并标明对应 grade。
-3. 若识别到图片中有题干与手写错解，请去手写干扰提取纯净题干，并保留原错解分析。`;
+3. 若识别到图片中有题干与手写错解，请去手写干扰提取纯净题干，并保留原错解分析。
+4. 若附件为 PDF 试卷，请按其中错题或重点题拆分出多条 mistakes（共用同一 itemIndex），并保留清晰 KaTeX 公式。
+5. 若附件为语音录音（audio/*），请先听写核心内容：属于具体题目或错题复述的归入 mistakes，属于学习感悟/方法的归入 reflections。`;
 }
 
 function hydratePayload(
@@ -269,14 +271,24 @@ async function callGeminiOrganize(
   ];
 
   items.forEach((item, index) => {
+    const fileNote = item.attachmentName ? `；附件名=${item.attachmentName}` : '';
     parts.push({
-      text: `【资料 #${index}】来源=${item.sourceLabel}；类型=${item.kind}；文本=${item.content || '（无附言，请直接识别下方图片）'}`,
+      text: `【资料 #${index}】来源=${item.sourceLabel}；类型=${item.kind}${fileNote}；文本=${item.content || '（无附言，请直接识别下方附件）'}`,
     });
     if (item.imageDataUrl) {
       const { mimeType, base64 } = extractBase64FromDataUrl(item.imageDataUrl);
       parts.push({
         inline_data: {
           mime_type: mimeType,
+          data: base64,
+        },
+      });
+    }
+    if (item.attachmentDataUrl) {
+      const { mimeType, base64 } = extractBase64FromDataUrl(item.attachmentDataUrl);
+      parts.push({
+        inline_data: {
+          mime_type: item.attachmentMimeType || mimeType,
           data: base64,
         },
       });
@@ -743,15 +755,19 @@ export async function testOpenAIConnection(
 
 export interface RawExternalInboxItem {
   id?: string;
-  kind?: 'photo' | 'screenshot' | 'voice' | 'text';
+  kind?: 'photo' | 'screenshot' | 'pdf' | 'audio' | 'voice' | 'text';
+  sourceChannel?: 'wechat_agent' | 'feishu_bot' | 'quick_capture' | string;
   sourceLabel?: string;
   content?: string;
   imageDataUrl?: string;
+  attachmentDataUrl?: string;
+  attachmentName?: string;
+  attachmentMimeType?: string;
   createdAt?: string;
 }
 
 /**
- * 从云端微信 AI 智能体收集箱 Webhook / Sync Endpoint 拉取新资料
+ * 从云端收集箱（全平台速传 / 飞书机器人 / 微信智能体）拉取新资料
  * 兼容返回格式：InboxItem[] 或 { items: InboxItem[] }
  */
 export async function pullFromWeChatEndpoint(
@@ -760,7 +776,7 @@ export async function pullFromWeChatEndpoint(
 ): Promise<InboxItem[]> {
   const cleanUrl = endpointUrl.trim();
   if (!cleanUrl) {
-    throw new Error('请先填写微信 AI 智能体同步地址（Sync Endpoint URL）');
+    throw new Error('请先填写云端收集箱同步地址（Sync Endpoint URL）');
   }
 
   const res = await fetch(cleanUrl, {
@@ -780,16 +796,47 @@ export async function pullFromWeChatEndpoint(
   const today = getTodayDate();
 
   return list
-    .filter((entry) => Boolean(entry.content?.trim() || entry.imageDataUrl))
-    .map((entry, idx) => ({
-      id: entry.id || `wx_${Date.now()}_${idx}`,
-      kind: entry.kind ?? (entry.imageDataUrl ? 'photo' : 'text'),
-      sourceChannel: 'wechat_agent',
-      sourceLabel: entry.sourceLabel?.trim() || '微信 AI 智能体',
-      content: entry.content?.trim() || '',
-      imageDataUrl: entry.imageDataUrl,
-      createdAt: entry.createdAt || today,
-    }));
+    .filter((entry) =>
+      Boolean(entry.content?.trim() || entry.imageDataUrl || entry.attachmentDataUrl),
+    )
+    .map((entry, idx) => {
+      const channel =
+        entry.sourceChannel === 'feishu_bot' ||
+        entry.sourceChannel === 'quick_capture' ||
+        entry.sourceChannel === 'wechat_agent'
+          ? entry.sourceChannel
+          : entry.id?.startsWith('fs_')
+            ? 'feishu_bot'
+            : entry.id?.startsWith('ext_')
+              ? 'quick_capture'
+              : 'wechat_agent';
+      const defaultKind =
+        entry.attachmentMimeType === 'application/pdf'
+          ? 'pdf'
+          : entry.attachmentMimeType?.startsWith('audio/')
+            ? 'audio'
+            : entry.imageDataUrl
+              ? 'photo'
+              : 'text';
+      return {
+        id: entry.id || `wx_${Date.now()}_${idx}`,
+        kind: entry.kind ?? defaultKind,
+        sourceChannel: channel,
+        sourceLabel:
+          entry.sourceLabel?.trim() ||
+          (channel === 'feishu_bot'
+            ? '飞书小思狐'
+            : channel === 'quick_capture'
+              ? '全平台速传'
+              : '云端收集箱'),
+        content: entry.content?.trim() || '',
+        imageDataUrl: entry.imageDataUrl,
+        attachmentDataUrl: entry.attachmentDataUrl,
+        attachmentName: entry.attachmentName,
+        attachmentMimeType: entry.attachmentMimeType,
+        createdAt: entry.createdAt || today,
+      };
+    });
 }
 
 /**

@@ -190,3 +190,138 @@ test('Worker /api/inbox handles multipart/form-data, imageBase64, text/plain, GE
   assert.equal(ack.removed, 3);
   assert.equal(ack.remaining, 0);
 });
+
+test('Worker /api/inbox handles PDF and audio multipart uploads and /feishu/webhook events', async () => {
+  const store = new Map();
+  const pending = [];
+  const env = {
+    INBOX_KV: {
+      get: async (k) => store.get(k) ?? null,
+      put: async (k, v) => {
+        store.set(k, v);
+      },
+    },
+    SYNC_TOKEN: 'sg_test_token',
+    FEISHU_VERIFICATION_TOKEN: 'fs_verify_123',
+  };
+  const ctx = {
+    waitUntil: (p) => {
+      pending.push(p);
+    },
+  };
+  const authHeaders = { 'X-Shiguang-Token': 'sg_test_token' };
+
+  // 1. PDF multipart upload
+  const pdfForm = new FormData();
+  pdfForm.append(
+    'file',
+    new Blob([Buffer.from('%PDF-1.4 fake')], { type: 'application/pdf' }),
+    'math-exam.pdf',
+  );
+  pdfForm.append('content', '期中数学试卷');
+  let res = await worker.fetch(
+    new Request('https://example.com/api/inbox', {
+      method: 'POST',
+      headers: authHeaders,
+      body: pdfForm,
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 200);
+
+  // 2. Audio multipart upload
+  const audioForm = new FormData();
+  audioForm.append(
+    'file',
+    new Blob([Buffer.from('fake-audio-bytes')], { type: 'audio/webm' }),
+    'note.webm',
+  );
+  res = await worker.fetch(
+    new Request('https://example.com/api/inbox', {
+      method: 'POST',
+      headers: authHeaders,
+      body: audioForm,
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 200);
+
+  // 3. Feishu url_verification challenge
+  res = await worker.fetch(
+    new Request('https://example.com/feishu/webhook', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'url_verification',
+        token: 'fs_verify_123',
+        challenge: 'chal_abc_999',
+      }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 200);
+  const chalJson = await res.json();
+  assert.equal(chalJson.challenge, 'chal_abc_999');
+
+  // 4. Feishu invalid token rejected
+  res = await worker.fetch(
+    new Request('https://example.com/feishu/webhook', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'url_verification',
+        token: 'wrong_token',
+        challenge: 'chal_bad',
+      }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 403);
+
+  // 5. Feishu im.message.receive_v1 text message
+  res = await worker.fetch(
+    new Request('https://example.com/feishu/webhook', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        header: {
+          event_type: 'im.message.receive_v1',
+          token: 'fs_verify_123',
+        },
+        event: {
+          message: {
+            message_id: 'om_test_001',
+            message_type: 'text',
+            content: JSON.stringify({ text: '今天英语 PET 阅读错在同义替换' }),
+          },
+        },
+      }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 200);
+  await Promise.all(pending);
+
+  // 6. Verify all 3 items exist with correct kinds and channels
+  res = await worker.fetch(
+    new Request('https://example.com/api/inbox', { headers: authHeaders }),
+    env,
+    ctx,
+  );
+  const list = await res.json();
+  assert.equal(list.items.length, 3);
+  const pdfItem = list.items.find((i) => i.kind === 'pdf');
+  assert.equal(pdfItem.attachmentName, 'math-exam.pdf');
+  assert.equal(pdfItem.attachmentDataUrl.startsWith('data:application/pdf;base64,'), true);
+  const audioItem = list.items.find((i) => i.kind === 'audio');
+  assert.equal(audioItem.attachmentMimeType, 'audio/webm');
+  assert.equal(audioItem.attachmentDataUrl.startsWith('data:audio/webm;base64,'), true);
+  const feishuItem = list.items.find((i) => i.id === 'fs_om_test_001');
+  assert.equal(feishuItem.sourceChannel, 'feishu_bot');
+  assert.equal(feishuItem.content, '今天英语 PET 阅读错在同义替换');
+});

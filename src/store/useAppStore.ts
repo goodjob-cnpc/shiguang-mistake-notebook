@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import {
+  CLEAN_KNOWLEDGE_NODES,
   DEFAULT_PROFILE,
   SEED_KNOWLEDGE_NODES,
   SEED_MISTAKES,
@@ -147,19 +148,19 @@ interface AppState extends PersistedSlice {
   updateProfile: (partial: Partial<Omit<UserProfile, 'id' | 'stage'>>) => void;
   pushToast: (message: string, tone?: ToastTone) => void;
   dismissToast: (id: string) => void;
+  clearBusinessData: () => void;
+  loadDemoData: () => void;
   resetDemoData: () => void;
 }
 
 const INITIAL_PERSISTED: PersistedSlice = {
   userProfile: DEFAULT_PROFILE,
-  knowledgeNodes: SEED_KNOWLEDGE_NODES,
-  mistakes: SEED_MISTAKES,
-  reflections: SEED_REFLECTIONS,
+  knowledgeNodes: CLEAN_KNOWLEDGE_NODES,
+  mistakes: [],
+  reflections: [],
   quizRecords: [],
   inboxItems: [],
-  selectedPrintMistakeIds: SEED_MISTAKES.filter((m) => m.status === 'pending').map(
-    (m) => m.id,
-  ),
+  selectedPrintMistakeIds: [],
   aiConfig: DEFAULT_AI_CONFIG,
 };
 
@@ -571,16 +572,60 @@ export const useAppStore = create<AppState>()(
         }));
       },
 
+      clearBusinessData: () => {
+        set((state) => ({
+          mistakes: [],
+          reflections: [],
+          quizRecords: [],
+          inboxItems: [],
+          selectedPrintMistakeIds: [],
+          knowledgeNodes: CLEAN_KNOWLEDGE_NODES.map((n) => ({ ...n })),
+          userProfile: {
+            ...state.userProfile,
+            stars: 0,
+          },
+          mistakeFilters: { ...DEFAULT_MISTAKE_FILTERS },
+          pendingQuizTarget: null,
+          isProfileModalOpen: false,
+        }));
+        get().pushToast(
+          '已清空全部学习数据，个人档案与 AI/云同步配置均已保留',
+          'success',
+        );
+      },
+
+      loadDemoData: () => {
+        set((state) => ({
+          knowledgeNodes: SEED_KNOWLEDGE_NODES.map((n) => ({ ...n })),
+          mistakes: SEED_MISTAKES.map((m) => ({ ...m })),
+          reflections: SEED_REFLECTIONS.map((r) => ({ ...r })),
+          quizRecords: [],
+          inboxItems: [],
+          selectedPrintMistakeIds: SEED_MISTAKES.filter(
+            (m) => m.status === 'pending',
+          ).map((m) => m.id),
+          userProfile: {
+            ...state.userProfile,
+            stars: 120,
+          },
+          mistakeFilters: { ...DEFAULT_MISTAKE_FILTERS },
+          pendingQuizTarget: null,
+          isProfileModalOpen: false,
+        }));
+        get().pushToast('已载入演示示例数据（档案与 AI 配置保持不变）', 'info');
+      },
+
       resetDemoData: () => {
-        set({
+        set((state) => ({
           ...INITIAL_PERSISTED,
+          aiConfig: state.aiConfig,
           selectedTimelineGrade: DEFAULT_PROFILE.currentGrade,
           selectedKnowledgeSystem: '小学数学-高思',
           mistakeFilters: { ...DEFAULT_MISTAKE_FILTERS },
           pendingQuizTarget: null,
           isProfileModalOpen: false,
-        });
-        get().pushToast('已恢复默认演示档案与种子数据', 'info');
+        }));
+        get().pushToast('已恢复纯净初始状态（AI 与云同步配置已保留）', 'info');
       },
     }),
     {

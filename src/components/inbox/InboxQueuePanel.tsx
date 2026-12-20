@@ -9,6 +9,8 @@ import {
   Camera,
   FileText,
   Mic,
+  Smartphone,
+  Bot,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import {
@@ -21,16 +23,31 @@ import { XiaoSiFox } from '../mascot/XiaoSiFox';
 import { TactileButton } from '../ui/TactileButton';
 
 function getChannelBadge(item: InboxItem) {
+  if (item.sourceChannel === 'feishu_bot') {
+    return {
+      icon: Bot,
+      cls: 'bg-brand-light text-brand-dark',
+    };
+  }
+  if (item.sourceChannel === 'quick_capture') {
+    return {
+      icon: Smartphone,
+      cls: 'bg-mastered-light text-mastered-dark',
+    };
+  }
   if (item.sourceChannel === 'wechat_agent') {
     return {
       icon: MessageCircle,
       cls: 'bg-mastered-light text-mastered-dark',
     };
   }
+  if (item.kind === 'pdf') {
+    return { icon: FileText, cls: 'bg-danger-light text-danger' };
+  }
   if (item.kind === 'photo' || item.kind === 'screenshot') {
     return { icon: Camera, cls: 'bg-brand-light text-brand-dark' };
   }
-  if (item.kind === 'voice') {
+  if (item.kind === 'voice' || item.kind === 'audio') {
     return { icon: Mic, cls: 'bg-pending-light text-pending-dark' };
   }
   return { icon: FileText, cls: 'bg-advanced-light text-advanced-dark' };
@@ -62,8 +79,12 @@ export function InboxQueuePanel() {
     setOrganizing(true);
     try {
       const processedIds = inboxItems.map((i) => i.id);
-      const wechatIds = inboxItems
-        .filter((i) => i.sourceChannel === 'wechat_agent')
+      const cloudIds = inboxItems
+        .filter((i) =>
+          i.sourceChannel === 'wechat_agent' ||
+          i.sourceChannel === 'feishu_bot' ||
+          i.sourceChannel === 'quick_capture',
+        )
         .map((i) => i.id);
       const result = await organizeInboxBatch(
         inboxItems,
@@ -71,11 +92,11 @@ export function InboxQueuePanel() {
         aiConfig,
       );
       commitOrganizedResults(result.mistakes, result.reflections, processedIds);
-      if (aiConfig.syncEndpointUrl.trim() && wechatIds.length > 0) {
+      if (aiConfig.syncEndpointUrl.trim() && cloudIds.length > 0) {
         void ackWeChatEndpoint(
           aiConfig.syncEndpointUrl,
           aiConfig.webhookToken,
-          wechatIds,
+          cloudIds,
         );
       }
       setLastReport(result);
@@ -127,7 +148,7 @@ export function InboxQueuePanel() {
               收集箱空空的，很清爽！
             </div>
             <p className="text-xs font-semibold text-slate-400 leading-relaxed">
-              平时发微信给 AI 智能体，或点击左侧「模拟微信智能体推送」体验一键批量归档。
+              用手机「速传链接」拍照/传 PDF/录音，或直接拖入试卷照片到左侧区域，周末一键批量归档。
             </p>
           </div>
         ) : (
@@ -171,6 +192,24 @@ export function InboxQueuePanel() {
                       src={item.imageDataUrl}
                       alt="待整理原卷缩略图"
                       className="w-full max-h-36 object-contain rounded-xl border border-card-border bg-white"
+                    />
+                  )}
+
+                  {item.kind === 'pdf' && (
+                    <div className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-card-border px-2.5 py-1.5 text-[11px] font-black text-danger">
+                      <FileText className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate max-w-[220px]">
+                        {item.attachmentName || '试卷文档.pdf'}
+                      </span>
+                    </div>
+                  )}
+
+                  {item.kind === 'audio' && item.attachmentDataUrl && (
+                    <audio
+                      controls
+                      preload="metadata"
+                      src={item.attachmentDataUrl}
+                      className="w-full h-9"
                     />
                   )}
 

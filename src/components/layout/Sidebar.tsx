@@ -129,23 +129,21 @@ export function Sidebar() {
             </button>
           </div>
 
-          {/* 探险家个人档案卡（可点击编辑） */}
+          {/* 探险家个人名片（悬停显现铅笔图标，点击随时修改） */}
           <button
             type="button"
             onClick={() => {
               setMobileDrawerOpen(false);
               openProfileModal();
             }}
+            title="点击名片可修改个人档案"
             className="w-full text-left p-3 rounded-3xl bg-gradient-to-br from-pending-light via-white to-brand-light/40 border-2 border-card-border border-b-4 mb-4 hover:border-pending transition cursor-pointer group"
           >
             <div className="flex items-center justify-between gap-2 mb-2">
               <span className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-white border border-card-border text-slate-600">
                 {userProfile.stage}探险家
               </span>
-              <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-brand-dark group-hover:underline">
-                <Pencil className="w-3 h-3" />
-                编辑档案
-              </span>
+              <Pencil className="w-3.5 h-3.5 text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity" />
             </div>
 
             <div className="flex items-center gap-2.5">

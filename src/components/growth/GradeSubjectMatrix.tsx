@@ -84,7 +84,14 @@ export function GradeSubjectMatrix() {
         </div>
       </div>
 
-      <div className="overflow-x-auto -mx-1 px-1 pb-1">
+      {mistakes.length === 0 && (
+        <div className="rounded-2xl border-2 border-dashed border-card-border bg-canvas px-4 py-3 text-xs font-bold text-slate-500">
+          当前还没有错题记录，点击「速传收集」导入试卷、图片、PDF 或语音后，矩阵会自动点亮对应格子。
+        </div>
+      )}
+
+      {visibleGrades.length === 0 ? null : (
+        <div className="overflow-x-auto -mx-1 px-1 pb-1">
         <table className="w-full min-w-[540px] border-separate border-spacing-2">
           <thead>
             <tr>
@@ -206,6 +213,7 @@ export function GradeSubjectMatrix() {
           </tbody>
         </table>
       </div>
+      )}
     </section>
   );
 }

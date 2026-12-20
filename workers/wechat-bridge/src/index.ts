@@ -4,6 +4,11 @@ import {
   parseWeComXml,
   verifyWeComSignature,
 } from './crypto.ts';
+import {
+  parseFeishuMessageEvent,
+  replyFeishuMessage,
+  type FeishuEventPayload,
+} from './feishu.ts';
 
 interface KVNamespaceLike {
   get: (key: string) => Promise<string | null>;
@@ -21,21 +26,29 @@ export interface Env {
   WECOM_TOKEN?: string;
   WECOM_ENCODING_AES_KEY?: string;
   WECOM_APP_SECRET?: string;
+  FEISHU_APP_ID?: string;
+  FEISHU_APP_SECRET?: string;
+  FEISHU_VERIFICATION_TOKEN?: string;
   SYNC_TOKEN?: string;
 }
 
 interface StoredInboxItem {
   id: string;
-  kind: 'photo' | 'screenshot' | 'voice' | 'text';
+  kind: 'photo' | 'screenshot' | 'pdf' | 'audio' | 'voice' | 'text';
+  sourceChannel?: string;
   sourceLabel: string;
   content: string;
   imageDataUrl?: string;
+  attachmentDataUrl?: string;
+  attachmentName?: string;
+  attachmentMimeType?: string;
   createdAt: string;
 }
 
 const KV_KEY_INBOX = 'inbox_items';
 const MAX_STORED_ITEMS = 100;
 const MAX_IMAGE_BYTES = 1_500_000;
+const MAX_ATTACHMENT_BYTES = 4_000_000;
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -256,8 +269,58 @@ export default {
           encodingAesKey: Boolean(env.WECOM_ENCODING_AES_KEY),
           appSecret: Boolean(env.WECOM_APP_SECRET),
           syncToken: Boolean(env.SYNC_TOKEN),
+          feishuAppId: Boolean(env.FEISHU_APP_ID),
+          feishuAppSecret: Boolean(env.FEISHU_APP_SECRET),
+          feishuToken: Boolean(env.FEISHU_VERIFICATION_TOKEN),
         },
       });
+    }
+
+    // 1.5 飞书个人免费机器人事件回调（POST /feishu/webhook）
+    if (pathname === '/feishu/webhook' && request.method === 'POST') {
+      try {
+        const payload = (await request.json()) as FeishuEventPayload;
+        const incomingToken = payload.token ?? payload.header?.token ?? '';
+        if (
+          env.FEISHU_VERIFICATION_TOKEN &&
+          incomingToken &&
+          incomingToken !== env.FEISHU_VERIFICATION_TOKEN
+        ) {
+          return jsonResponse({ error: 'Invalid verification token' }, 403);
+        }
+
+        // 飞书 URL 校验
+        if (payload.type === 'url_verification' && payload.challenge) {
+          return jsonResponse({ challenge: payload.challenge });
+        }
+
+        // 处理接收消息事件
+        if (payload.header?.event_type === 'im.message.receive_v1') {
+          ctx.waitUntil(
+            (async () => {
+              const { item, messageId } = await parseFeishuMessageEvent(
+                payload,
+                env,
+                getTodayDateString(),
+              );
+              if (!item) return;
+              const current = await readInbox(env);
+              if (current.some((x) => x.id === item.id)) return;
+              const updated = [item, ...current];
+              await writeInbox(env, updated);
+              await replyFeishuMessage(
+                messageId,
+                `小思狐已收到！已存入拾光收集箱（待整理 ${updated.length} 条），周末打开网页即可一键整理。`,
+                env,
+              );
+            })(),
+          );
+        }
+
+        return jsonResponse({ ok: true });
+      } catch {
+        return jsonResponse({ error: 'Invalid Feishu event payload' }, 400);
+      }
     }
 
     // 2. 企业微信回调 URL 验证（GET）
@@ -350,51 +413,91 @@ export default {
           const form = await request.formData();
           const fileField = form.get('file') ?? form.get('image');
           let imageDataUrl: string | undefined;
+          let attachmentDataUrl: string | undefined;
+          let attachmentName: string | undefined;
+          let attachmentMimeType: string | undefined;
+          let detectedKind: StoredInboxItem['kind'] | undefined;
 
           if (fileField && typeof fileField === 'object' && 'arrayBuffer' in fileField) {
-            const blob = fileField as Blob;
+            const blob = fileField as Blob & { name?: string };
+            const mime = (blob.type || '').split(';')[0].trim().toLowerCase();
+            const isPdf =
+              mime === 'application/pdf' ||
+              Boolean(blob.name?.toLowerCase().endsWith('.pdf'));
+            const isAudio = mime.startsWith('audio/');
             const buf = await blob.arrayBuffer();
-            if (buf.byteLength > MAX_IMAGE_BYTES) {
+            const maxAllowed = isPdf || isAudio ? MAX_ATTACHMENT_BYTES : MAX_IMAGE_BYTES;
+
+            if (buf.byteLength > maxAllowed) {
               return jsonResponse(
-                { error: '图片超过 1.5MB，请先在快捷指令里用「调整图像大小」压到 1024px 宽再上传' },
+                {
+                  error: isPdf || isAudio
+                    ? '文件超过 4MB，请压缩后重试或分批上传'
+                    : '图片超过 1.5MB，请先压缩再上传',
+                },
                 413,
               );
             }
             if (buf.byteLength > 0) {
-              imageDataUrl = await arrayBufferToDataUrl(
-                buf,
-                blob.type || 'image/jpeg',
-              );
+              const resolvedMime =
+                mime || (isPdf ? 'application/pdf' : isAudio ? 'audio/webm' : 'image/jpeg');
+              const dataUrl = await arrayBufferToDataUrl(buf, resolvedMime);
+              attachmentMimeType = resolvedMime;
+              attachmentName = blob.name;
+              if (isPdf) {
+                attachmentDataUrl = dataUrl;
+                detectedKind = 'pdf';
+              } else if (isAudio) {
+                attachmentDataUrl = dataUrl;
+                detectedKind = 'audio';
+              } else {
+                imageDataUrl = dataUrl;
+                detectedKind = 'photo';
+              }
             }
           }
 
           const rawContent = form.get('content');
           const rawLabel = form.get('sourceLabel');
           const rawKind = form.get('kind');
+          const rawChannel = form.get('sourceChannel');
           const textContent = typeof rawContent === 'string' ? rawContent.trim() : '';
           const sourceLabel =
             typeof rawLabel === 'string' && rawLabel.trim()
               ? rawLabel.trim()
-              : 'iPhone 快捷指令';
+              : '全平台速传';
+          const sourceChannel =
+            typeof rawChannel === 'string' && rawChannel.trim()
+              ? rawChannel.trim()
+              : 'quick_capture';
           const kind: StoredInboxItem['kind'] =
             rawKind === 'photo' ||
             rawKind === 'screenshot' ||
+            rawKind === 'pdf' ||
+            rawKind === 'audio' ||
             rawKind === 'voice' ||
             rawKind === 'text'
               ? rawKind
-              : imageDataUrl
-                ? 'photo'
-                : 'text';
+              : (detectedKind ?? 'text');
 
-          if (textContent || imageDataUrl) {
+          if (textContent || imageDataUrl || attachmentDataUrl) {
+            const defaultDesc =
+              kind === 'pdf'
+                ? `（PDF 文档：${attachmentName || '试卷.pdf'}，待 Gemini 拆题解析）`
+                : kind === 'audio'
+                  ? '（语音录音，待 Gemini 听写并归类）'
+                  : '（试卷照片，待 Gemini 识别题干与公式）';
             incoming = [
               {
                 id: `ext_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
                 kind,
+                sourceChannel,
                 sourceLabel,
-                content:
-                  textContent || '（iPhone 快捷指令传来的试卷图，待 AI 识别题干与公式）',
+                content: textContent || defaultDesc,
                 imageDataUrl,
+                attachmentDataUrl,
+                attachmentName,
+                attachmentMimeType,
                 createdAt: today,
               },
             ];
@@ -418,9 +521,13 @@ export default {
             id?: string;
             content?: string;
             kind?: StoredInboxItem['kind'];
+            sourceChannel?: string;
             sourceLabel?: string;
             imageDataUrl?: string;
             imageBase64?: string;
+            attachmentDataUrl?: string;
+            attachmentName?: string;
+            attachmentMimeType?: string;
             createdAt?: string;
           };
           const rawList = Array.isArray(payload.items) ? payload.items : [payload];
@@ -437,16 +544,30 @@ export default {
               }
               return {
                 id: entry.id || `ext_${Date.now()}_${idx}`,
-                kind: entry.kind ?? (imgUrl ? 'photo' : 'text'),
-                sourceLabel: entry.sourceLabel?.trim() || 'iPhone 快捷指令',
+                kind:
+                  entry.kind ??
+                  (entry.attachmentMimeType === 'application/pdf'
+                    ? 'pdf'
+                    : entry.attachmentMimeType?.startsWith('audio/')
+                      ? 'audio'
+                      : imgUrl
+                        ? 'photo'
+                        : 'text'),
+                sourceChannel: entry.sourceChannel?.trim() || 'quick_capture',
+                sourceLabel: entry.sourceLabel?.trim() || '全平台速传',
                 content:
                   entry.content?.trim() ||
-                  (imgUrl ? '（快捷指令传来的试卷图，待 AI 识别题干与公式）' : ''),
+                  (imgUrl ? '（试卷图，待 AI 识别题干与公式）' : ''),
                 imageDataUrl: imgUrl,
+                attachmentDataUrl: entry.attachmentDataUrl,
+                attachmentName: entry.attachmentName,
+                attachmentMimeType: entry.attachmentMimeType,
                 createdAt: entry.createdAt || today,
               };
             })
-            .filter((entry) => Boolean(entry.content || entry.imageDataUrl));
+            .filter((entry) =>
+              Boolean(entry.content || entry.imageDataUrl || entry.attachmentDataUrl),
+            );
         }
 
         if (incoming.length === 0) {

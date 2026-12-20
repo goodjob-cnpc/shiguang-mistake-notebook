@@ -1,4 +1,4 @@
-import { Pencil, Sparkles } from 'lucide-react';
+import { Camera, Sparkles } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { formatGradeDisplay } from '../types/schema';
 import { XiaoSiFox } from '../components/mascot/XiaoSiFox';
@@ -10,7 +10,6 @@ import { KnowledgeMap } from '../components/growth/KnowledgeMap';
 
 export function GrowthView() {
   const userProfile = useAppStore((s) => s.userProfile);
-  const openProfileModal = useAppStore((s) => s.openProfileModal);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
 
   return (
@@ -34,11 +33,11 @@ export function GrowthView() {
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <TactileButton
             variant="surface"
-            onClick={openProfileModal}
+            onClick={() => setActiveTab('inbox')}
             className="flex-1 sm:flex-none"
           >
-            <Pencil className="w-4 h-4 text-brand-dark" />
-            <span>编辑档案</span>
+            <Camera className="w-4 h-4 text-brand-dark" />
+            <span>速传收集</span>
           </TactileButton>
           <TactileButton
             variant="advanced"

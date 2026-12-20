@@ -175,15 +175,28 @@ export type InboxSourceChannel =
   | 'voice'
   | 'text'
   | 'wechat_agent'
+  | 'feishu_bot'
+  | 'quick_capture'
   | 'ima';
+
+export type InboxItemKind =
+  | 'photo'
+  | 'screenshot'
+  | 'pdf'
+  | 'audio'
+  | 'voice'
+  | 'text';
 
 export interface InboxItem {
   id: string;
-  kind: 'photo' | 'screenshot' | 'voice' | 'text';
+  kind: InboxItemKind;
   sourceChannel: InboxSourceChannel;
   sourceLabel: string;
   content: string;
   imageDataUrl?: string;
+  attachmentDataUrl?: string;
+  attachmentName?: string;
+  attachmentMimeType?: string;
   createdAt: string;
 }
 

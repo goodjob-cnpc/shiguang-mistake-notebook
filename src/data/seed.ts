@@ -24,7 +24,7 @@ export const DEFAULT_PROFILE: UserProfile = {
   stage: '小学',
   motto: '画图审题不着急，步步稳赢！',
   advancedTopics: ['初中物理', '初中化学', '英语 KET/PET'],
-  stars: 120,
+  stars: 0,
 };
 
 /** 覆盖小学三~六年级 → 初一~初三 → 高一~高三（共 10 个核心节点） */
@@ -187,6 +187,15 @@ export const SEED_KNOWLEDGE_NODES: KnowledgeNode[] = [
   { id: 'high_phy_01', system: '高中先修', grade: '高一', module: '高中物理', name: '匀变速直线运动规律', status: 'unverified', source: 'seed', updatedAt: '2026-12-15' },
   { id: 'high_che_01', system: '高中先修', grade: '高一', module: '高中化学', name: '物质的量与摩尔概念', status: 'unverified', source: 'seed', updatedAt: '2026-12-15' },
 ];
+
+/** 正式上线纯净知识底座（所有节点初始均为未验证，零假进度） */
+export const CLEAN_KNOWLEDGE_NODES: KnowledgeNode[] = SEED_KNOWLEDGE_NODES.map(
+  (node) => ({
+    ...node,
+    status: 'unverified',
+    source: 'seed',
+  }),
+);
 
 export const SEED_MISTAKES: Mistake[] = [
   {
