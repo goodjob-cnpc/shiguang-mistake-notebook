@@ -83,19 +83,8 @@ export function WeChatAgentBridgeCard() {
         autoOrganize: true,
       });
       setPasscode('');
-      pushToast('安全会话已解锁，正在同步飞书收集群...', 'success');
-
-      // 解锁后顺手触发一次即时同步
-      const { items: pulled, feishuSync } = await pullCloudInboxWithMeta(
-        resolvedUrl,
-        sessionToken,
-      );
-      const added = addInboxItems(pulled);
-      if (feishuSync?.error) {
-        pushToast(`飞书拉取提示：${feishuSync.error}`, 'warning');
-      } else if (added > 0) {
-        pushToast(`已拉取 ${added} 条新资料，即将自动批改归档！`, 'success');
-      }
+      pushToast('安全会话已解锁，正在自动拉取飞书收集群并批改归档...', 'success');
+      window.dispatchEvent(new Event('shiguang:trigger-auto-pipeline'));
     } catch (err) {
       pushToast(
         err instanceof Error ? err.message : '口令验证失败，请重试',

@@ -51,6 +51,8 @@ export interface QuizTarget {
   module: string;
 }
 
+const SEED_MISTAKE_ID_SET = new Set(SEED_MISTAKES.map((m) => m.id));
+
 export const DEFAULT_MISTAKE_FILTERS: MistakeFilters = {
   grade: '全部',
   subject: '全部',
@@ -748,6 +750,13 @@ export const useAppStore = create<AppState>()(
         }
         if (Object.keys(patch).length > 0) {
           state.updateAIConfig(patch);
+        }
+        // 自动清除旧版内置示例错题（仅当全部错题均为内置示例 ID 时触发，绝不误删用户真实数据）
+        if (
+          state.mistakes.length > 0 &&
+          state.mistakes.every((m) => SEED_MISTAKE_ID_SET.has(m.id))
+        ) {
+          state.clearBusinessData();
         }
       },
       partialize: (state) => ({

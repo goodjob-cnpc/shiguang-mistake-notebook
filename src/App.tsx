@@ -11,6 +11,7 @@ import {
 } from './services/aiEngine';
 import { GrowthView } from './views/GrowthView';
 import { MistakesView } from './views/MistakesView';
+import { SEED_MISTAKES } from './data/seed';
 import { InboxView } from './views/InboxView';
 import { QuizView } from './views/QuizView';
 import { PrintView } from './views/PrintView';
@@ -35,7 +36,8 @@ export function App() {
     const params = new URLSearchParams(hash.slice(1));
     if (params.get('clean') === '1') {
       const store = useAppStore.getState();
-      if (store.mistakes.some((m) => m.id.startsWith('m_seed_'))) {
+      const seedIds = new Set(SEED_MISTAKES.map((m) => m.id));
+      if (store.mistakes.some((m) => seedIds.has(m.id) || m.id.startsWith('m_seed_'))) {
         store.clearBusinessData();
       }
     }
@@ -177,6 +179,11 @@ export function App() {
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
 
+    const onTriggerAutoPipeline = () => {
+      void runAutoPipeline();
+    };
+    window.addEventListener('shiguang:trigger-auto-pipeline', onTriggerAutoPipeline);
+
     const pollInterval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         void runAutoPipeline();
@@ -187,6 +194,7 @@ export function App() {
       window.clearTimeout(initialTimer);
       window.clearInterval(pollInterval);
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('shiguang:trigger-auto-pipeline', onTriggerAutoPipeline);
     };
   }, [isCaptureMode]);
 
