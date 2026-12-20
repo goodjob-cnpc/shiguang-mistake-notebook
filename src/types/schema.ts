@@ -28,7 +28,7 @@ export type KnowledgeSource = 'mistake_linked' | 'manual' | 'quiz_verified' | 's
 
 export type ErrorDimension = '方法' | '习惯' | '心理' | '审题';
 
-export type Subject = '数学' | '语文' | '英语' | '英语 KET/PET' | '物理' | '化学';
+export type Subject = '数学' | '语文' | '英语' | '英语 KET/PET' | '物理' | '化学' | '科学';
 
 export type NavTab = 'growth' | 'mistakes' | 'inbox' | 'quiz' | 'print';
 
@@ -117,8 +117,35 @@ export interface Mistake {
   solutionSteps: string[];
   mnemonic: string;
   variants: MistakeVariant[];
+  gradingSource?: 'auto_graded' | 'recheck_confirmed' | 'recheck_missed_error';
+  gradingNote?: string;
   status: 'pending' | 'mastered';
   createdAt: string;
+}
+
+export type PaperGradingStatus = 'ungraded_auto_graded' | 'graded_rechecked' | 'mixed';
+
+export interface PaperGradingQuestion {
+  questionNo: string;
+  studentAnswer: string;
+  correctAnswer: string;
+  originalMark?: 'correct' | 'wrong' | 'unmarked';
+  aiVerdict: 'correct' | 'wrong' | 'uncertain';
+  discrepancy?: 'missed_error' | 'false_wrong' | 'none';
+  briefReason?: string;
+}
+
+export interface PaperGradingAudit {
+  itemIndex: number;
+  paperTitle: string;
+  subject: Subject;
+  gradingStatus: PaperGradingStatus;
+  totalChecked: number;
+  correctCount: number;
+  wrongCount: number;
+  discrepancyCount: number;
+  summary: string;
+  questions: PaperGradingQuestion[];
 }
 
 export interface Reflection {

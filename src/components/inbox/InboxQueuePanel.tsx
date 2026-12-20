@@ -11,6 +11,10 @@ import {
   Mic,
   Smartphone,
   Bot,
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
+  ClipboardCheck,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import {
@@ -66,6 +70,11 @@ export function InboxQueuePanel() {
 
   const [organizing, setOrganizing] = useState(false);
   const [lastReport, setLastReport] = useState<OrganizeResult | null>(null);
+  const [expandedAuditKeys, setExpandedAuditKeys] = useState<Record<number, boolean>>({});
+
+  const toggleAuditExpand = (idx: number) => {
+    setExpandedAuditKeys((prev) => ({ ...prev, [idx]: !prev[idx] }));
+  };
 
   const activeEngineLabel =
     aiConfig.gemini.enabled && aiConfig.gemini.apiKey.trim()
@@ -299,6 +308,161 @@ export function InboxQueuePanel() {
               </div>
             </div>
           </div>
+
+          {/* 逐份试卷批改与二次校验审计报告 */}
+          {lastReport.gradingAudits.length > 0 && (
+            <div className="space-y-2.5 pt-1">
+              <div className="inline-flex items-center gap-1.5 text-xs font-black text-slate-700">
+                <ClipboardCheck className="w-4 h-4 text-brand-dark" />
+                试卷自动批改 / 二次校验报告
+              </div>
+
+              {lastReport.gradingAudits.map((audit, idx) => {
+                const isExpanded = Boolean(expandedAuditKeys[idx]);
+                const discrepancies = audit.questions.filter(
+                  (q) =>
+                    q.discrepancy === 'missed_error' ||
+                    q.discrepancy === 'false_wrong',
+                );
+                const statusBadge =
+                  audit.gradingStatus === 'graded_rechecked'
+                    ? {
+                        text: '已批改 · 二次校验',
+                        cls: 'bg-advanced-light text-advanced-dark border-advanced/30',
+                      }
+                    : audit.gradingStatus === 'mixed'
+                      ? {
+                          text: '部分批改 · 补批校验',
+                          cls: 'bg-pending-light text-pending-dark border-pending/40',
+                        }
+                      : {
+                          text: '未批改 · AI 自动批改',
+                          cls: 'bg-brand-light text-brand-dark border-brand/30',
+                        };
+
+                return (
+                  <div
+                    key={`${audit.itemIndex}-${idx}`}
+                    className="rounded-2xl border-2 border-card-border bg-canvas p-3 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        <span className="text-xs font-black text-slate-800 truncate max-w-[200px]">
+                          {audit.paperTitle}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded-lg bg-white border border-card-border text-[10px] font-black text-slate-600">
+                          {audit.subject}
+                        </span>
+                      </div>
+                      <span
+                        className={[
+                          'px-2 py-0.5 rounded-lg border text-[10px] font-black shrink-0',
+                          statusBadge.cls,
+                        ].join(' ')}
+                      >
+                        {statusBadge.text}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-slate-600">
+                      <span>共核验 {audit.totalChecked} 题</span>
+                      <span className="text-mastered-dark">对 {audit.correctCount}</span>
+                      <span className="text-danger">错 {audit.wrongCount}</span>
+                      {audit.discrepancyCount > 0 && (
+                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-pending-light text-pending-dark font-black text-[10px]">
+                          <AlertTriangle className="w-3 h-3" />
+                          批改分歧 {audit.discrepancyCount} 处
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="text-[11px] font-semibold text-slate-500 leading-relaxed">
+                      {audit.summary}
+                    </p>
+
+                    {discrepancies.length > 0 && (
+                      <div className="rounded-xl bg-pending-light/80 border border-pending/40 p-2 space-y-1">
+                        {discrepancies.map((dq, di) => (
+                          <div key={di} className="text-[11px] font-bold text-amber-950 leading-snug">
+                            第 {dq.questionNo} 题（答 {dq.studentAnswer} / 标答 {dq.correctAnswer}）：
+                            {dq.discrepancy === 'missed_error'
+                              ? ' 原批改漏判为错，已自动补录错题库'
+                              : ' 原批改误判为错，学生其实答对了（未入错题库）'}
+                            {dq.briefReason ? ` — ${dq.briefReason}` : ''}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {audit.questions.length > 0 && (
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => toggleAuditExpand(idx)}
+                          className="text-[11px] font-black text-brand-dark inline-flex items-center gap-1 hover:underline cursor-pointer"
+                        >
+                          <span>
+                            {isExpanded ? '收起' : '展开'}逐题核验明细（{audit.questions.length} 题）
+                          </span>
+                          {isExpanded ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+
+                        {isExpanded && (
+                          <div className="mt-2 max-h-56 overflow-y-auto rounded-xl border border-card-border bg-white">
+                            <table className="w-full text-[11px] border-collapse">
+                              <thead className="bg-slate-50 sticky top-0">
+                                <tr className="text-left text-slate-500 font-black">
+                                  <th className="py-1.5 px-2">题号</th>
+                                  <th className="py-1.5 px-2">学生答</th>
+                                  <th className="py-1.5 px-2">标答</th>
+                                  <th className="py-1.5 px-2">结论</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {audit.questions.map((q, qi) => (
+                                  <tr
+                                    key={qi}
+                                    className={
+                                      q.aiVerdict === 'wrong'
+                                        ? 'bg-danger-light/40 border-t border-card-border'
+                                        : 'border-t border-card-border'
+                                    }
+                                  >
+                                    <td className="py-1.5 px-2 font-black text-slate-700">
+                                      {q.questionNo}
+                                    </td>
+                                    <td className="py-1.5 px-2 font-bold text-slate-600">
+                                      {q.studentAnswer}
+                                    </td>
+                                    <td className="py-1.5 px-2 font-bold text-slate-700">
+                                      {q.correctAnswer}
+                                    </td>
+                                    <td className="py-1.5 px-2 font-black">
+                                      {q.aiVerdict === 'correct' ? (
+                                        <span className="text-mastered-dark">✓ 正确</span>
+                                      ) : q.aiVerdict === 'wrong' ? (
+                                        <span className="text-danger">✗ 错误</span>
+                                      ) : (
+                                        <span className="text-slate-400">? 待核</span>
+                                      )}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
           <div className="flex flex-wrap gap-2 pt-1">
             <TactileButton

@@ -85,6 +85,21 @@ export function MistakeCard({ mistake, onPreviewOriginal }: MistakeCardProps) {
           <span className="px-2.5 py-1 rounded-xl bg-danger-light text-danger-dark text-[11px] font-black">
             {mistake.errorDimension} · {mistake.errorTag}
           </span>
+          {mistake.gradingSource === 'auto_graded' && (
+            <span className="px-2.5 py-1 rounded-xl bg-brand-light text-brand-dark border border-brand/30 text-[11px] font-black">
+              AI 自动批改
+            </span>
+          )}
+          {mistake.gradingSource === 'recheck_missed_error' && (
+            <span className="px-2.5 py-1 rounded-xl bg-pending-light text-pending-dark border border-pending/40 text-[11px] font-black">
+              二次校验 · 原批改漏判
+            </span>
+          )}
+          {mistake.gradingSource === 'recheck_confirmed' && (
+            <span className="px-2.5 py-1 rounded-xl bg-advanced-light text-advanced-dark border border-advanced/30 text-[11px] font-black">
+              二次校验确认
+            </span>
+          )}
           {linkedNode && (
             <span className="px-2.5 py-1 rounded-xl bg-canvas border border-card-border text-slate-600 text-[11px] font-bold">
               知识点：{linkedNode.name}
@@ -170,6 +185,11 @@ export function MistakeCard({ mistake, onPreviewOriginal }: MistakeCardProps) {
           <div className="text-xs sm:text-sm font-semibold text-rose-950/90 leading-relaxed">
             <MathText text={mistake.wrongAnswer} />
           </div>
+          {mistake.gradingNote && (
+            <div className="text-[11px] font-bold text-rose-800/80 pt-1 border-t border-danger/15">
+              批改校验说明：{mistake.gradingNote}
+            </div>
+          )}
         </div>
 
         {/* 正确答案与分步解析 */}

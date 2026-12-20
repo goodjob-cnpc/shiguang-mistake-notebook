@@ -7,7 +7,7 @@ import {
   type Grade,
 } from '../../types/schema';
 
-const SUBJECT_OPTIONS = ['全部', '数学', '语文', '英语', '物理', '化学'] as const;
+const SUBJECT_OPTIONS = ['全部', '数学', '语文', '英语', '物理', '化学', '科学'] as const;
 const DIMENSION_OPTIONS: ('全部' | ErrorDimension)[] = ['全部', '审题', '方法', '习惯', '心理'];
 const STATUS_OPTIONS: { value: '全部' | 'pending' | 'mastered'; label: string }[] = [
   { value: '全部', label: '全部' },

@@ -1,6 +1,6 @@
 /**
  * 将拍照 / 上传 / 粘贴的试卷图片等比压缩为 JPEG data URL，
- * 最大边 1024px，质量 0.78，既保证多模态 OCR 清晰度又避免 localStorage 溢出。
+ * 最大边 1600px，质量 0.82，既保证整页试卷 OCR 清晰度又避免上传过大。
  */
 export async function compressImageFile(file: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -9,7 +9,7 @@ export async function compressImageFile(file: Blob): Promise<string> {
 
     img.onload = () => {
       try {
-        const MAX_EDGE = 1024;
+        const MAX_EDGE = 1600;
         let { width, height } = img;
         if (width > MAX_EDGE || height > MAX_EDGE) {
           if (width >= height) {
@@ -35,7 +35,7 @@ export async function compressImageFile(file: Blob): Promise<string> {
         ctx.fillRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);
 
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
         URL.revokeObjectURL(objectUrl);
         resolve(dataUrl);
       } catch (err) {
@@ -50,6 +50,51 @@ export async function compressImageFile(file: Blob): Promise<string> {
     };
 
     img.src = objectUrl;
+  });
+}
+
+/**
+ * 将高清原卷 data URL 压缩为紧凑缩略图（默认最大边 900px，质量 0.68），
+ * 便于同一份试卷拆分多道错题时安全持久化至 localStorage，避免配额溢出。
+ */
+export async function compressDataUrlThumbnail(
+  dataUrl: string,
+  maxEdge = 900,
+  quality = 0.68,
+): Promise<string> {
+  if (!dataUrl || !dataUrl.startsWith('data:image/')) return dataUrl;
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        let { width, height } = img;
+        if (width > maxEdge || height > maxEdge) {
+          if (width >= height) {
+            height = Math.round((height * maxEdge) / width);
+            width = maxEdge;
+          } else {
+            width = Math.round((width * maxEdge) / height);
+            height = maxEdge;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(dataUrl);
+          return;
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
   });
 }
 

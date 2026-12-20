@@ -3,7 +3,7 @@ import { Grid3x3, Check, Rocket } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { ALL_GRADES, formatGradeDisplay, type Grade } from '../../types/schema';
 
-const CORE_SUBJECTS = ['数学', '语文', '英语', '物理', '化学'] as const;
+const CORE_SUBJECTS = ['数学', '语文', '英语', '物理', '化学', '科学'] as const;
 type MatrixSubject = (typeof CORE_SUBJECTS)[number];
 
 const BASE_CORE_GRADES: Grade[] = [

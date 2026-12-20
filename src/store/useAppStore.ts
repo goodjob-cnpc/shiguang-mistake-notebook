@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware';
 import {
   CLEAN_KNOWLEDGE_NODES,
   DEFAULT_PROFILE,
@@ -630,6 +630,64 @@ export const useAppStore = create<AppState>()(
     }),
     {
       name: 'shiguang-adventure-store-v1',
+      storage: createJSONStorage(() => {
+        const safeStorage: StateStorage = {
+          getItem: (name) => {
+            try {
+              return window.localStorage.getItem(name);
+            } catch {
+              return null;
+            }
+          },
+          setItem: (name, value) => {
+            try {
+              window.localStorage.setItem(name, value);
+            } catch {
+              // 若原图过多触发 QuotaExceededError，优先剥离暂存队列中的大附件以保全档案/AI配置/错题库
+              try {
+                const parsed = JSON.parse(value) as {
+                  state?: {
+                    inboxItems?: Record<string, unknown>[];
+                    mistakes?: Record<string, unknown>[];
+                  };
+                };
+                if (parsed.state?.inboxItems) {
+                  parsed.state.inboxItems = parsed.state.inboxItems.map((item) => {
+                    const copy = { ...item };
+                    delete copy.imageDataUrl;
+                    delete copy.attachmentDataUrl;
+                    return copy;
+                  });
+                }
+                const compact = JSON.stringify(parsed);
+                try {
+                  window.localStorage.setItem(name, compact);
+                } catch {
+                  // 二次兜底：若仍然超额，剥离错题冗余原图字符串以保证结构化文字与配置安全落盘
+                  if (parsed.state?.mistakes) {
+                    parsed.state.mistakes = parsed.state.mistakes.map((m) => {
+                      const copy = { ...m };
+                      delete copy.originalImageUrl;
+                      return copy;
+                    });
+                  }
+                  window.localStorage.setItem(name, JSON.stringify(parsed));
+                }
+              } catch {
+                // 静默忽略极端存储异常，避免白屏崩溃
+              }
+            }
+          },
+          removeItem: (name) => {
+            try {
+              window.localStorage.removeItem(name);
+            } catch {
+              // ignore
+            }
+          },
+        };
+        return safeStorage;
+      }),
       partialize: (state) => ({
         userProfile: state.userProfile,
         knowledgeNodes: state.knowledgeNodes,

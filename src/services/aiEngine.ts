@@ -10,11 +10,17 @@ import {
   type KnowledgeNode,
   type Mistake,
   type OpenAIEngineConfig,
+  type PaperGradingAudit,
+  type PaperGradingQuestion,
+  type PaperGradingStatus,
   type Reflection,
   type Subject,
   type UserProfile,
 } from '../types/schema';
-import { extractBase64FromDataUrl } from '../utils/imageUtils';
+import {
+  compressDataUrlThumbnail,
+  extractBase64FromDataUrl,
+} from '../utils/imageUtils';
 
 export interface OrganizeContext {
   userProfile: UserProfile;
@@ -25,6 +31,7 @@ export interface OrganizeResult {
   engineUsed: AIEngineUsed;
   modelName: string;
   fallbackReason?: string;
+  gradingAudits: PaperGradingAudit[];
   mistakes: Mistake[];
   reflections: Reflection[];
 }
@@ -42,6 +49,8 @@ interface RawAIMistake {
   correctAnswer?: string;
   solutionSteps?: string[];
   mnemonic?: string;
+  gradingSource?: string;
+  gradingNote?: string;
   variants?: {
     type?: string;
     question?: string;
@@ -49,6 +58,29 @@ interface RawAIMistake {
     analysis?: string;
   }[];
   itemIndex?: number;
+}
+
+interface RawAIGradingQuestion {
+  questionNo?: string;
+  studentAnswer?: string;
+  correctAnswer?: string;
+  originalMark?: string;
+  aiVerdict?: string;
+  discrepancy?: string;
+  briefReason?: string;
+}
+
+interface RawAIGradingAudit {
+  itemIndex?: number;
+  paperTitle?: string;
+  subject?: string;
+  gradingStatus?: string;
+  totalChecked?: number;
+  correctCount?: number;
+  wrongCount?: number;
+  discrepancyCount?: number;
+  summary?: string;
+  questions?: RawAIGradingQuestion[];
 }
 
 interface RawAIReflection {
@@ -59,6 +91,7 @@ interface RawAIReflection {
 }
 
 interface RawAIPayload {
+  gradingAudits?: RawAIGradingAudit[];
   mistakes?: RawAIMistake[];
   reflections?: RawAIReflection[];
 }
@@ -71,6 +104,7 @@ const VALID_SUBJECTS: Subject[] = [
   '英语 KET/PET',
   '物理',
   '化学',
+  '科学',
 ];
 
 function getTodayDate(): string {
@@ -106,8 +140,30 @@ function normalizeDimension(raw: string | undefined): ErrorDimension {
 function normalizeSubject(raw: string | undefined): Subject {
   if (!raw) return '数学';
   if (raw.includes('KET') || raw.includes('PET')) return '英语 KET/PET';
+  if (/科学|科普|生物|自然|地理|常识/.test(raw)) return '科学';
   const hit = VALID_SUBJECTS.find((s) => raw.includes(s));
   return hit ?? '数学';
+}
+
+function normalizeGradingStatus(raw: string | undefined): PaperGradingStatus {
+  if (raw === 'graded_rechecked' || raw === 'mixed' || raw === 'ungraded_auto_graded') {
+    return raw;
+  }
+  if (raw && /recheck|graded|二次|已批/.test(raw)) return 'graded_rechecked';
+  if (raw && /mixed|混合|部分/.test(raw)) return 'mixed';
+  return 'ungraded_auto_graded';
+}
+
+function normalizeGradingSource(
+  raw: string | undefined,
+): Mistake['gradingSource'] {
+  if (raw === 'recheck_missed_error' || raw === 'recheck_confirmed' || raw === 'auto_graded') {
+    return raw;
+  }
+  if (raw && /missed|漏判|漏改/.test(raw)) return 'recheck_missed_error';
+  if (raw && /recheck|confirmed|二次/.test(raw)) return 'recheck_confirmed';
+  if (raw && /auto|自动/.test(raw)) return 'auto_graded';
+  return undefined;
 }
 
 function buildSystemPrompt(ctx: OrganizeContext): string {
@@ -115,64 +171,194 @@ function buildSystemPrompt(ctx: OrganizeContext): string {
     .map((n) => `${n.id}|${n.system}|${n.grade}|${n.module}|${n.name}`)
     .join('\n');
 
-  return `你是「拾光 · 全学段冒险成长错题本」的 AI 结构化整理助手。
+  return `你是「拾光 · 全学段冒险成长错题本」的 AI 阅卷批改、二次校验与结构化归档助手。
 学生当前档案：姓名=${ctx.userProfile.name}，当前年级=${ctx.userProfile.currentGrade}（${ctx.userProfile.stage}），超前探索领域=${ctx.userProfile.advancedTopics.join('、') || '无'}。
 
 参考知识底座（格式：id|体系|年级|模块|名称）：
 ${kpSummary}
 
-请将用户提交的多条收集箱原始资料（可能是文字、题干、试卷照片、PDF 试卷或语音录音/日常感悟）批量结构化整理，严格输出 JSON 对象（不要有多余说明文字），格式如下：
+请将用户提交的多条收集箱原始资料（可能是文字、题干、未批改或已批改的整页试卷照片、PDF 试卷或语音录音/日常感悟）先批改/二次校验，再把真正做错的题目归类整理，严格输出 JSON 对象（不要有多余说明文字），格式如下：
 {
+  "gradingAudits": [
+    {
+      "itemIndex": 0,
+      "paperTitle": "试卷标题（如 小学科学竞赛初赛卷 第1页）",
+      "subject": "数学|语文|英语|英语 KET/PET|物理|化学|科学",
+      "gradingStatus": "ungraded_auto_graded|graded_rechecked|mixed",
+      "totalChecked": 20,
+      "correctCount": 16,
+      "wrongCount": 4,
+      "discrepancyCount": 0,
+      "summary": "简述本页批改或二次校验结论（如：未发现红笔批改痕迹，已完成 20 题自动批改，错 4 题）",
+      "questions": [
+        {
+          "questionNo": "1",
+          "studentAnswer": "B",
+          "correctAnswer": "C",
+          "originalMark": "unmarked|correct|wrong",
+          "aiVerdict": "correct|wrong|uncertain",
+          "discrepancy": "none|missed_error|false_wrong",
+          "briefReason": "仅错题/有分歧题写1句简要依据"
+        }
+      ]
+    }
+  ],
   "mistakes": [
     {
       "itemIndex": 0,
-      "grade": "五年级",
-      "subject": "数学|语文|英语|英语 KET/PET|物理|化学",
+      "grade": "六年级",
+      "subject": "数学|语文|英语|英语 KET/PET|物理|化学|科学",
       "isAdvanced": false,
       "knowledgeNodeId": "匹配的底座id或null",
       "errorDimension": "方法|习惯|心理|审题",
       "errorTag": "2~6字短标签",
-      "questionText": "清晰清洗后的题干，数学/物理/化学公式统一使用 KaTeX $...$ 包裹",
-      "wrongAnswer": "原错解或常见典型误区",
+      "gradingSource": "auto_graded|recheck_confirmed|recheck_missed_error",
+      "gradingNote": "如：未批改试卷 AI 自动判错 / 二次校验发现原批改误判为对，已补录",
+      "questionText": "清晰清洗后的完整题干（数学/物理/化学公式统一使用 KaTeX $...$ 包裹，选择题保留选项）",
+      "wrongAnswer": "学生手写原答案与错因分析",
       "correctAnswer": "简洁正确答案",
       "solutionSteps": ["第一步...", "第二步..."],
       "mnemonic": "1句朗朗上口的避坑口诀",
       "variants": [
         {
           "type": "同源换数|逆向题|拔高题",
-          "question": "举一反三变式题干（公式用 $...$）",
+          "question": "1道举一反三变式题干（公式用 $...$）",
           "answer": "答案",
-          "analysis": "解析"
+          "analysis": "简明解析"
         }
       ]
     }
   ],
   "reflections": [
     {
-      "grade": "五年级",
-      "subject": "通用|数学|语文|英语|英语 KET/PET|物理|化学",
+      "grade": "六年级",
+      "subject": "通用|数学|语文|英语|英语 KET/PET|物理|化学|科学",
       "content": "日常思考或反思杂说原文/提炼",
       "linkedDimension": "方法|习惯|心理|审题"
     }
   ]
 }
-规则：
-1. 纯感悟、反思、方法总结归入 reflections；具体题目、作业图、PDF 错题、错题笔记归入 mistakes。
-2. 若题目属于高于当前年级（${ctx.userProfile.currentGrade}）的学段内容（如初中物理/化学、KET/PET、高中先修），请将 isAdvanced 设为 true 并标明对应 grade。
-3. 若识别到图片中有题干与手写错解，请去手写干扰提取纯净题干，并保留原错解分析。
-4. 若附件为 PDF 试卷，请按其中错题或重点题拆分出多条 mistakes（共用同一 itemIndex），并保留清晰 KaTeX 公式。
-5. 若附件为语音录音（audio/*），请先听写核心内容：属于具体题目或错题复述的归入 mistakes，属于学习感悟/方法的归入 reflections。`;
+
+核心批改与归类规则（务必严格执行）：
+1. **版面与方向自适应**：整页试卷照片可能存在横拍/侧拍旋转（如旋转 90°）或左右双栏排版，请先辨别正确阅读方向再按题号逐题完整识读，不得遗漏右栏或下半页。
+2. **先判断批改状态，再独立逐题批改/二次校验**：
+   - **未批改试卷**（无明显红笔勾叉/批改痕迹）：逐题独立求解，核对学生手写答案（括号内字母、勾叉 ✓/✗、填空、算式），给出每题正误（gradingStatus="ungraded_auto_graded"，originalMark="unmarked"）。
+   - **已批改试卷**（可见老师或家长红笔勾叉、圈改或扣分）：**不要盲信原批改结果**，必须独立重做做**二次校验**（gradingStatus="graded_rechecked"）：
+     * 原判对（或漏批）但实际学生答错 → discrepancy="missed_error"，且**必须收入 mistakes**（gradingSource="recheck_missed_error"）。
+     * 原判错但实际学生答对 → discrepancy="false_wrong"，**不要收入 mistakes**，仅在 gradingAudits 中标注纠偏提醒。
+     * 原判错且确认答错 → discrepancy="none"，收入 mistakes（gradingSource="recheck_confirmed"）。
+   - **部分批改**则 gradingStatus="mixed"。
+3. **只将真正错题归类进 mistakes**：答对的题和未作答空白题只记录在 gradingAudits[].questions，**不要**加入 mistakes。每份包含题目的试卷/作业图片或 PDF 都必须生成 1 条对应的 gradingAudits。
+4. **学科与学段**：科普/科学竞赛/自然/生物/实验常识类试卷请归入 subject="科学"；高于当前年级（${ctx.userProfile.currentGrade}）的内容标记 isAdvanced=true 并填写对应 grade。
+5. **纯感悟与语音**：纯反思、方法总结归入 reflections；语音录音请先听写核心内容再判断归入 mistakes 或 reflections。
+6. **控制输出精简完整**：为了避免 JSON 过长截断，答对题的 briefReason 可留空字符串 ""；每道错题生成 1 道高质量 variant 即可，确保整段 JSON 语法完整闭合。`;
 }
 
-function hydratePayload(
+async function hydratePayload(
   payload: RawAIPayload,
   items: InboxItem[],
   ctx: OrganizeContext,
-): { mistakes: Mistake[]; reflections: Reflection[] } {
+): Promise<{
+  gradingAudits: PaperGradingAudit[];
+  mistakes: Mistake[];
+  reflections: Reflection[];
+}> {
   const today = getTodayDate();
   const baseTs = Date.now();
 
-  const mistakes: Mistake[] = (payload.mistakes ?? []).map((rm, idx) => {
+  // 同一张高清原卷只压缩一次缩略图，供多道拆分错题复用，避免 localStorage 配额溢出
+  const thumbnailCache = new Map<string, string>();
+  const getCompactImage = async (rawUrl?: string): Promise<string | undefined> => {
+    if (!rawUrl) return undefined;
+    const cached = thumbnailCache.get(rawUrl);
+    if (cached) return cached;
+    const thumb = await compressDataUrlThumbnail(rawUrl, 900, 0.68);
+    thumbnailCache.set(rawUrl, thumb);
+    return thumb;
+  };
+
+  const gradingAudits: PaperGradingAudit[] = (payload.gradingAudits ?? []).map(
+    (ra, idx) => {
+      const questions: PaperGradingQuestion[] = Array.isArray(ra.questions)
+        ? ra.questions.map((q, qIdx) => {
+            const origMark: PaperGradingQuestion['originalMark'] =
+              q.originalMark === 'correct' ||
+              q.originalMark === 'wrong' ||
+              q.originalMark === 'unmarked'
+                ? q.originalMark
+                : 'unmarked';
+            const aiVerdict: PaperGradingQuestion['aiVerdict'] =
+              q.aiVerdict === 'correct' ||
+              q.aiVerdict === 'wrong' ||
+              q.aiVerdict === 'uncertain'
+                ? q.aiVerdict
+                : 'uncertain';
+            const discrepancy: PaperGradingQuestion['discrepancy'] =
+              q.discrepancy === 'missed_error' ||
+              q.discrepancy === 'false_wrong' ||
+              q.discrepancy === 'none'
+                ? q.discrepancy
+                : 'none';
+            return {
+              questionNo: String(q.questionNo ?? qIdx + 1),
+              studentAnswer: String(q.studentAnswer ?? '').trim() || '未作答',
+              correctAnswer: String(q.correctAnswer ?? '').trim() || '待核对',
+              originalMark: origMark,
+              aiVerdict,
+              discrepancy,
+              briefReason: q.briefReason?.trim() || undefined,
+            };
+          })
+        : [];
+      const correctCount =
+        typeof ra.correctCount === 'number'
+          ? ra.correctCount
+          : questions.filter((q) => q.aiVerdict === 'correct').length;
+      const wrongCount =
+        typeof ra.wrongCount === 'number'
+          ? ra.wrongCount
+          : questions.filter((q) => q.aiVerdict === 'wrong').length;
+      const discrepancyCount =
+        typeof ra.discrepancyCount === 'number'
+          ? ra.discrepancyCount
+          : questions.filter(
+              (q) =>
+                q.discrepancy === 'missed_error' ||
+                q.discrepancy === 'false_wrong',
+            ).length;
+      const totalChecked =
+        typeof ra.totalChecked === 'number'
+          ? ra.totalChecked
+          : questions.length;
+      const gradingStatus = normalizeGradingStatus(ra.gradingStatus);
+      return {
+        itemIndex: typeof ra.itemIndex === 'number' ? ra.itemIndex : idx,
+        paperTitle: ra.paperTitle?.trim() || `试卷资料 #${idx + 1}`,
+        subject: normalizeSubject(ra.subject),
+        gradingStatus,
+        totalChecked,
+        correctCount,
+        wrongCount,
+        discrepancyCount,
+        summary:
+          ra.summary?.trim() ||
+          `${
+            gradingStatus === 'graded_rechecked'
+              ? '已完成二次校验'
+              : gradingStatus === 'mixed'
+                ? '已完成补批与校验'
+                : '已完成 AI 自动批改'
+          }：共核验 ${totalChecked} 题，对 ${correctCount} 题，错 ${wrongCount} 题${
+            discrepancyCount > 0 ? `，发现批改分歧 ${discrepancyCount} 处` : ''
+          }。`,
+        questions,
+      };
+    },
+  );
+
+  const mistakes: Mistake[] = [];
+  for (let idx = 0; idx < (payload.mistakes ?? []).length; idx += 1) {
+    const rm = payload.mistakes![idx];
     const sourceItem =
       typeof rm.itemIndex === 'number' && items[rm.itemIndex]
         ? items[rm.itemIndex]
@@ -184,8 +370,9 @@ function hydratePayload(
       ctx.knowledgeNodes.some((n) => n.id === rm.knowledgeNodeId)
         ? rm.knowledgeNodeId
         : null;
+    const compactImageUrl = await getCompactImage(sourceItem?.imageDataUrl);
 
-    return {
+    mistakes.push({
       id: `m_ai_${baseTs}_${idx}`,
       grade,
       stage: getStageByGrade(grade),
@@ -196,8 +383,10 @@ function hydratePayload(
       errorTag: rm.errorTag?.trim() || '待强化要点',
       source: rm.source?.trim() || sourceItem?.sourceLabel || '多端收集箱',
       questionText:
-        rm.questionText?.trim() || sourceItem?.content || '（已上传原卷图片，待补充题干）',
-      originalImageUrl: sourceItem?.imageDataUrl,
+        rm.questionText?.trim() ||
+        sourceItem?.content ||
+        '（已上传原卷图片，待补充题干）',
+      originalImageUrl: compactImageUrl,
       wrongAnswer: rm.wrongAnswer?.trim() || '待结合原卷核对原错解。',
       correctAnswer: rm.correctAnswer?.trim() || '详见分步解析',
       solutionSteps:
@@ -205,6 +394,8 @@ function hydratePayload(
           ? rm.solutionSteps
           : ['请对照题干条件与公式逐步演算核对。'],
       mnemonic: rm.mnemonic?.trim() || '先圈关键词辨清题意，再动笔逐步演算。',
+      gradingSource: normalizeGradingSource(rm.gradingSource),
+      gradingNote: rm.gradingNote?.trim() || undefined,
       variants:
         Array.isArray(rm.variants) && rm.variants.length > 0
           ? rm.variants.map((v) => ({
@@ -212,27 +403,28 @@ function hydratePayload(
                 v.type === '逆向题' || v.type === '拔高题'
                   ? v.type
                   : '同源换数',
-              question: v.question?.trim() || '请根据本题思路自编一道换数题并求解。',
+              question:
+                v.question?.trim() || '请根据本题思路自编一道换数题并求解。',
               answer: v.answer?.trim() || '自行核验',
-              analysis: v.analysis?.trim() || '保持解题步骤一致，更换数据后回代验证。',
+              analysis:
+                v.analysis?.trim() || '保持解题步骤一致，更换数据后回代验证。',
             }))
           : [],
       status: 'pending',
       createdAt: today,
-    };
-  });
+    });
+  }
 
   const reflections: Reflection[] = (payload.reflections ?? []).map((rr, idx) => ({
     id: `r_ai_${baseTs}_${idx}`,
     grade: normalizeGrade(rr.grade, ctx.userProfile.currentGrade),
-    subject:
-      rr.subject === '通用' ? '通用' : normalizeSubject(rr.subject),
+    subject: rr.subject === '通用' ? '通用' : normalizeSubject(rr.subject),
     content: rr.content?.trim() || '坚持复盘，每天进步一点点。',
     linkedDimension: normalizeDimension(rr.linkedDimension),
     createdAt: today,
   }));
 
-  return { mistakes, reflections };
+  return { gradingAudits, mistakes, reflections };
 }
 
 function extractGeminiText(data: {
@@ -256,7 +448,11 @@ async function callGeminiOrganize(
   items: InboxItem[],
   ctx: OrganizeContext,
   cfg: GeminiEngineConfig,
-): Promise<{ mistakes: Mistake[]; reflections: Reflection[] }> {
+): Promise<{
+  gradingAudits: PaperGradingAudit[];
+  mistakes: Mistake[];
+  reflections: Reflection[];
+}> {
   const baseUrl = normalizeBaseUrl(
     cfg.baseUrl,
     'https://generativelanguage.googleapis.com/v1beta',
@@ -301,7 +497,8 @@ async function callGeminiOrganize(
     body: JSON.stringify({
       contents: [{ role: 'user', parts }],
       generationConfig: {
-        temperature: 0.2,
+        temperature: 0.15,
+        maxOutputTokens: 8192,
         responseMimeType: 'application/json',
       },
     }),
@@ -318,14 +515,18 @@ async function callGeminiOrganize(
   const rawText = extractGeminiText(data);
   if (!rawText) throw new Error('Gemini 未返回有效内容');
   const parsed = JSON.parse(stripJsonFence(rawText)) as RawAIPayload;
-  return hydratePayload(parsed, items, ctx);
+  return await hydratePayload(parsed, items, ctx);
 }
 
 async function callOpenAIOrganize(
   items: InboxItem[],
   ctx: OrganizeContext,
   cfg: OpenAIEngineConfig,
-): Promise<{ mistakes: Mistake[]; reflections: Reflection[] }> {
+): Promise<{
+  gradingAudits: PaperGradingAudit[];
+  mistakes: Mistake[];
+  reflections: Reflection[];
+}> {
   const baseUrl = normalizeBaseUrl(cfg.baseUrl, 'https://api.openai.com/v1');
   const model = cfg.model.trim() || 'gpt-4o-mini';
   const endpoint = `${baseUrl}/chat/completions`;
@@ -378,14 +579,18 @@ async function callOpenAIOrganize(
   const rawText = data.choices?.[0]?.message?.content ?? '';
   if (!rawText) throw new Error('OpenAI 未返回有效内容');
   const parsed = JSON.parse(stripJsonFence(rawText)) as RawAIPayload;
-  return hydratePayload(parsed, items, ctx);
+  return await hydratePayload(parsed, items, ctx);
 }
 
 /** 本地离线智能整理兜底引擎（无需 API Key，按学科/关键词结构化归档） */
 function runLocalFallbackOrganize(
   items: InboxItem[],
   ctx: OrganizeContext,
-): { mistakes: Mistake[]; reflections: Reflection[] } {
+): {
+  gradingAudits: PaperGradingAudit[];
+  mistakes: Mistake[];
+  reflections: Reflection[];
+} {
   const today = getTodayDate();
   const baseTs = Date.now();
   const mistakes: Mistake[] = [];
@@ -604,7 +809,7 @@ function runLocalFallbackOrganize(
     });
   });
 
-  return { mistakes, reflections };
+  return { gradingAudits: [], mistakes, reflections };
 }
 
 /**
