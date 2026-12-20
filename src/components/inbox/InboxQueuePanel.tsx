@@ -19,8 +19,8 @@ import {
 import { useAppStore } from '../../store/useAppStore';
 import {
   ackWeChatEndpoint,
+  hasCloudGeminiProxy,
   organizeInboxBatch,
-  type OrganizeResult,
 } from '../../services/aiEngine';
 import type { InboxItem } from '../../types/schema';
 import { XiaoSiFox } from '../mascot/XiaoSiFox';
@@ -69,7 +69,8 @@ export function InboxQueuePanel() {
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [organizing, setOrganizing] = useState(false);
-  const [lastReport, setLastReport] = useState<OrganizeResult | null>(null);
+  const lastReport = useAppStore((s) => s.lastOrganizeReport);
+  const setLastOrganizeReport = useAppStore((s) => s.setLastOrganizeReport);
   const [expandedAuditKeys, setExpandedAuditKeys] = useState<Record<number, boolean>>({});
 
   const toggleAuditExpand = (idx: number) => {
@@ -79,9 +80,11 @@ export function InboxQueuePanel() {
   const activeEngineLabel =
     aiConfig.gemini.enabled && aiConfig.gemini.apiKey.trim()
       ? `Gemini（${aiConfig.gemini.model}）`
-      : aiConfig.openai.enabled && aiConfig.openai.apiKey.trim()
-        ? `OpenAI（${aiConfig.openai.model}）`
-        : '本地离线智能引擎';
+      : hasCloudGeminiProxy(aiConfig)
+        ? `Gemini（${aiConfig.gemini.model} · 云端代理）`
+        : aiConfig.openai.enabled && aiConfig.openai.apiKey.trim()
+          ? `OpenAI（${aiConfig.openai.model}）`
+          : '本地离线智能引擎';
 
   const handleOrganizeAll = async () => {
     if (inboxItems.length === 0) return;
@@ -108,7 +111,7 @@ export function InboxQueuePanel() {
           cloudIds,
         );
       }
-      setLastReport(result);
+      setLastOrganizeReport(result);
       pushToast(
         `整理完成！新增 ${result.mistakes.length} 道错题、${result.reflections.length} 条杂说（+${processedIds.length * 5} 智慧星）`,
         'success',

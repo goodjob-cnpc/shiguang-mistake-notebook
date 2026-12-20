@@ -19,6 +19,7 @@ import {
   type KnowledgeSystem,
   type Mistake,
   type NavTab,
+  type OrganizeReport,
   type QuizRecord,
   type Reflection,
   type UserProfile,
@@ -77,8 +78,9 @@ export const DEFAULT_AI_CONFIG: AIConfig = {
   },
   enableLocalFallback: true,
   webhookToken: 'sg_demo_wechat_sync',
-  syncEndpointUrl: '',
+  syncEndpointUrl: 'https://shiguang-wechat-bridge.wechat-bridge.workers.dev/api/inbox',
   autoPullWeChat: true,
+  autoOrganize: true,
 };
 
 interface PersistedSlice {
@@ -102,6 +104,9 @@ interface AppState extends PersistedSlice {
   isProfileModalOpen: boolean;
   isAISettingsOpen: boolean;
   isMobileDrawerOpen: boolean;
+  autoSyncStage: 'idle' | 'pulling' | 'organizing';
+  autoSyncMessage: string | null;
+  lastOrganizeReport: OrganizeReport | null;
   toasts: ToastItem[];
 
   // Actions
@@ -145,6 +150,11 @@ interface AppState extends PersistedSlice {
   ) => void;
   importQuizWrongsToMistakes: (newMistakes: Mistake[]) => void;
   setMobileDrawerOpen: (open: boolean) => void;
+  setAutoSyncState: (
+    stage: 'idle' | 'pulling' | 'organizing',
+    message?: string | null,
+  ) => void;
+  setLastOrganizeReport: (report: OrganizeReport | null) => void;
   updateProfile: (partial: Partial<Omit<UserProfile, 'id' | 'stage'>>) => void;
   pushToast: (message: string, tone?: ToastTone) => void;
   dismissToast: (id: string) => void;
@@ -184,6 +194,9 @@ export const useAppStore = create<AppState>()(
       isProfileModalOpen: false,
       isAISettingsOpen: false,
       isMobileDrawerOpen: false,
+      autoSyncStage: 'idle',
+      autoSyncMessage: null,
+      lastOrganizeReport: null,
       toasts: [],
 
       setActiveTab: (tab) => {
@@ -570,6 +583,14 @@ export const useAppStore = create<AppState>()(
         set((state) => ({
           toasts: state.toasts.filter((t) => t.id !== id),
         }));
+      },
+
+      setAutoSyncState: (stage, message = null) => {
+        set({ autoSyncStage: stage, autoSyncMessage: message });
+      },
+
+      setLastOrganizeReport: (report) => {
+        set({ lastOrganizeReport: report });
       },
 
       clearBusinessData: () => {

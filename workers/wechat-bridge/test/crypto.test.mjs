@@ -532,3 +532,67 @@ test('Worker Feishu Pull Mode syncs text/image/pdf/audio/post, deduplicates acro
     globalThis.fetch = originalFetch;
   }
 });
+
+test('Worker POST /api/gemini enforces auth and relays Gemini generateContent', async () => {
+  const store = new Map();
+  const env = {
+    INBOX_KV: {
+      get: async (k) => store.get(k) ?? null,
+      put: async (k, v) => {
+        store.set(k, v);
+      },
+    },
+    SYNC_TOKEN: 'sg_test_token',
+    GEMINI_API_KEY: 'mock_gemini_key',
+  };
+  const ctx = { waitUntil: () => {} };
+
+  // 1. Unauthorized without token
+  let res = await worker.fetch(
+    new Request('https://example.com/api/gemini', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'gemini-3.5-flash-lite', body: {} }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 401);
+
+  // 2. Authorized relay succeeds
+  const originalFetch = globalThis.fetch;
+  let capturedUrl = '';
+  globalThis.fetch = async (input) => {
+    capturedUrl = String(input);
+    return new Response(
+      JSON.stringify({
+        candidates: [{ content: { parts: [{ text: '{"ok":true}' }] } }],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  };
+  try {
+    res = await worker.fetch(
+      new Request('https://example.com/api/gemini', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Shiguang-Token': 'sg_test_token',
+        },
+        body: JSON.stringify({
+          model: 'gemini-3.5-flash-lite',
+          body: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
+        }),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(res.status, 200);
+    assert.equal(capturedUrl.includes('gemini-3.5-flash-lite:generateContent'), true);
+    assert.equal(capturedUrl.includes('key=mock_gemini_key'), true);
+    const json = await res.json();
+    assert.equal(json.candidates[0].content.parts[0].text, '{"ok":true}');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

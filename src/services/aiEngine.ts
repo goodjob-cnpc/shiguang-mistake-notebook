@@ -2,7 +2,6 @@ import {
   ALL_GRADES,
   getStageByGrade,
   type AIConfig,
-  type AIEngineUsed,
   type ErrorDimension,
   type GeminiEngineConfig,
   type Grade,
@@ -10,6 +9,7 @@ import {
   type KnowledgeNode,
   type Mistake,
   type OpenAIEngineConfig,
+  type OrganizeReport,
   type PaperGradingAudit,
   type PaperGradingQuestion,
   type PaperGradingStatus,
@@ -25,15 +25,6 @@ import {
 export interface OrganizeContext {
   userProfile: UserProfile;
   knowledgeNodes: KnowledgeNode[];
-}
-
-export interface OrganizeResult {
-  engineUsed: AIEngineUsed;
-  modelName: string;
-  fallbackReason?: string;
-  gradingAudits: PaperGradingAudit[];
-  mistakes: Mistake[];
-  reflections: Reflection[];
 }
 
 interface RawAIMistake {
@@ -444,29 +435,98 @@ function extractGeminiText(data: {
     .trim();
 }
 
-async function callGeminiOrganize(
-  items: InboxItem[],
+export type OrganizeResult = OrganizeReport;
+
+export function getWorkerGeminiProxyUrl(syncEndpointUrl: string): string | null {
+  const cleaned = syncEndpointUrl.trim();
+  if (!cleaned) return null;
+  try {
+    const parsed = new URL(cleaned);
+    return `${parsed.origin}/api/gemini`;
+  } catch {
+    return null;
+  }
+}
+
+export function hasCloudGeminiProxy(aiConfig: AIConfig): boolean {
+  const token = aiConfig.webhookToken.trim();
+  return Boolean(
+    aiConfig.gemini.enabled &&
+      getWorkerGeminiProxyUrl(aiConfig.syncEndpointUrl) &&
+      token &&
+      token !== 'sg_demo_wechat_sync',
+  );
+}
+
+export function hasRealAIEngine(aiConfig: AIConfig): boolean {
+  const geminiLocal = aiConfig.gemini.enabled && Boolean(aiConfig.gemini.apiKey.trim());
+  const geminiProxy = hasCloudGeminiProxy(aiConfig);
+  const openaiLocal = aiConfig.openai.enabled && Boolean(aiConfig.openai.apiKey.trim());
+  return geminiLocal || geminiProxy || openaiLocal;
+}
+
+async function callGeminiRaw(
+  requestBody: Record<string, unknown>,
+  cfg: GeminiEngineConfig,
+  proxy?: { proxyUrl: string; token: string },
+): Promise<{
+  candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
+}> {
+  const model = cfg.model.trim() || 'gemini-3.5-flash-lite';
+  let res: Response;
+
+  if (cfg.apiKey.trim()) {
+    const baseUrl = normalizeBaseUrl(
+      cfg.baseUrl,
+      'https://generativelanguage.googleapis.com/v1beta',
+    );
+    const endpoint = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cfg.apiKey.trim())}`;
+    res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(requestBody),
+    });
+  } else if (proxy) {
+    res = await fetch(proxy.proxyUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Shiguang-Token': proxy.token,
+      },
+      body: JSON.stringify({ model, body: requestBody }),
+    });
+  } else {
+    throw new Error('未配置 Gemini API Key 或云端代理');
+  }
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Gemini HTTP ${res.status}: ${errText.slice(0, 120)}`);
+  }
+
+  return (await res.json()) as {
+    candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
+  };
+}
+
+async function callGeminiOrganizeSingleBatch(
+  batchItems: InboxItem[],
   ctx: OrganizeContext,
   cfg: GeminiEngineConfig,
+  proxy?: { proxyUrl: string; token: string },
+  pageLabel?: string,
 ): Promise<{
   gradingAudits: PaperGradingAudit[];
   mistakes: Mistake[];
   reflections: Reflection[];
 }> {
-  const baseUrl = normalizeBaseUrl(
-    cfg.baseUrl,
-    'https://generativelanguage.googleapis.com/v1beta',
-  );
-  const model = cfg.model.trim() || 'gemini-3.5-flash-lite';
-  const endpoint = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cfg.apiKey.trim())}`;
-
   const parts: Record<string, unknown>[] = [
     {
-      text: `${buildSystemPrompt(ctx)}\n\n以下是本次待整理的 ${items.length} 条收集箱资料：`,
+      text: `${buildSystemPrompt(ctx)}\n\n以下是本次待批改与整理的 ${batchItems.length} 条收集箱资料${pageLabel ? `（${pageLabel}）` : ''}：`,
     },
   ];
 
-  items.forEach((item, index) => {
+  batchItems.forEach((item, index) => {
     const fileNote = item.attachmentName ? `；附件名=${item.attachmentName}` : '';
     parts.push({
       text: `【资料 #${index}】来源=${item.sourceLabel}；类型=${item.kind}${fileNote}；文本=${item.content || '（无附言，请直接识别下方附件）'}`,
@@ -491,31 +551,74 @@ async function callGeminiOrganize(
     }
   });
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const data = await callGeminiRaw(
+    {
       contents: [{ role: 'user', parts }],
       generationConfig: {
         temperature: 0.15,
         maxOutputTokens: 8192,
         responseMimeType: 'application/json',
       },
-    }),
-  });
-
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`Gemini HTTP ${res.status}: ${errText.slice(0, 120)}`);
-  }
-
-  const data = (await res.json()) as {
-    candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
-  };
+    },
+    cfg,
+    proxy,
+  );
   const rawText = extractGeminiText(data);
   if (!rawText) throw new Error('Gemini 未返回有效内容');
   const parsed = JSON.parse(stripJsonFence(rawText)) as RawAIPayload;
-  return await hydratePayload(parsed, items, ctx);
+  return await hydratePayload(parsed, batchItems, ctx);
+}
+
+async function callGeminiOrganize(
+  items: InboxItem[],
+  ctx: OrganizeContext,
+  cfg: GeminiEngineConfig,
+  proxy?: { proxyUrl: string; token: string },
+): Promise<{
+  gradingAudits: PaperGradingAudit[];
+  mistakes: Mistake[];
+  reflections: Reflection[];
+}> {
+  // 图片/PDF/音频逐份独立请求，避免多页整卷合并导致 JSON 截断或漏题；纯文本合并一次请求
+  const mediaItems = items.filter((i) => Boolean(i.imageDataUrl || i.attachmentDataUrl));
+  const textItems = items.filter((i) => !i.imageDataUrl && !i.attachmentDataUrl);
+
+  const gradingAudits: PaperGradingAudit[] = [];
+  const mistakes: Mistake[] = [];
+  const reflections: Reflection[] = [];
+
+  for (let i = 0; i < mediaItems.length; i += 1) {
+    const item = mediaItems[i];
+    const single = await callGeminiOrganizeSingleBatch(
+      [item],
+      ctx,
+      cfg,
+      proxy,
+      mediaItems.length > 1 ? `第 ${i + 1}/${mediaItems.length} 份附件` : undefined,
+    );
+    gradingAudits.push(
+      ...single.gradingAudits.map((a) => ({
+        ...a,
+        itemIndex: i,
+      })),
+    );
+    mistakes.push(...single.mistakes);
+    reflections.push(...single.reflections);
+  }
+
+  if (textItems.length > 0) {
+    const textResult = await callGeminiOrganizeSingleBatch(textItems, ctx, cfg, proxy);
+    gradingAudits.push(
+      ...textResult.gradingAudits.map((a) => ({
+        ...a,
+        itemIndex: mediaItems.length + a.itemIndex,
+      })),
+    );
+    mistakes.push(...textResult.mistakes);
+    reflections.push(...textResult.reflections);
+  }
+
+  return { gradingAudits, mistakes, reflections };
 }
 
 async function callOpenAIOrganize(
@@ -825,13 +928,27 @@ export async function organizeInboxBatch(
 ): Promise<OrganizeResult> {
   const reasons: string[] = [];
 
-  // 优先级 1：Google AI Studio (Gemini)
-  if (aiConfig.gemini.enabled && aiConfig.gemini.apiKey.trim()) {
+  // 优先级 1：Google AI Studio (Gemini — 支持本地 Key 或 Cloudflare Worker 受保护云端代理)
+  const proxyUrl = getWorkerGeminiProxyUrl(aiConfig.syncEndpointUrl);
+  const proxyConfig =
+    proxyUrl &&
+    aiConfig.webhookToken.trim() &&
+    aiConfig.webhookToken.trim() !== 'sg_demo_wechat_sync'
+      ? { proxyUrl, token: aiConfig.webhookToken.trim() }
+      : undefined;
+
+  if (aiConfig.gemini.enabled && (aiConfig.gemini.apiKey.trim() || proxyConfig)) {
     try {
-      const result = await callGeminiOrganize(items, ctx, aiConfig.gemini);
+      const useProxyLabel = !aiConfig.gemini.apiKey.trim() && Boolean(proxyConfig);
+      const result = await callGeminiOrganize(
+        items,
+        ctx,
+        aiConfig.gemini,
+        proxyConfig,
+      );
       return {
         engineUsed: 'gemini',
-        modelName: aiConfig.gemini.model || 'gemini-3.5-flash-lite',
+        modelName: `${aiConfig.gemini.model || 'gemini-3.5-flash-lite'}${useProxyLabel ? '（云端代理）' : ''}`,
         ...result,
       };
     } catch (err) {
@@ -881,45 +998,26 @@ export async function organizeInboxBatch(
 
 export async function testGeminiConnection(
   cfg: GeminiEngineConfig,
+  proxy?: { proxyUrl: string; token: string },
 ): Promise<{ ok: boolean; message: string }> {
-  if (!cfg.apiKey.trim()) {
-    return { ok: false, message: '请先填写 Google AI Studio API Key' };
+  if (!cfg.apiKey.trim() && !proxy) {
+    return { ok: false, message: '请先填写 Google AI Studio API Key（或配置 Worker 云端代理）' };
   }
-  const baseUrl = normalizeBaseUrl(
-    cfg.baseUrl,
-    'https://generativelanguage.googleapis.com/v1beta',
-  );
   const model = cfg.model.trim() || 'gemini-3.5-flash-lite';
-  const endpoint = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cfg.apiKey.trim())}`;
-
   try {
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: 'Reply OK' }] }],
-      }),
-    });
-    if (!res.ok) {
-      let detail = '';
-      try {
-        const errJson = (await res.json()) as { error?: { message?: string } };
-        if (errJson.error?.message) {
-          detail = `：${errJson.error.message.slice(0, 80)}`;
-        }
-      } catch {
-        // ignore JSON parse failure
-      }
-      return {
-        ok: false,
-        message: `连接失败（HTTP ${res.status}${detail}）`,
-      };
-    }
-    return { ok: true, message: `Gemini（${model}）连通成功！` };
+    await callGeminiRaw(
+      { contents: [{ role: 'user', parts: [{ text: 'Reply OK' }] }] },
+      cfg,
+      proxy,
+    );
+    return {
+      ok: true,
+      message: `Gemini（${model}${!cfg.apiKey.trim() && proxy ? ' · 云端代理' : ''}）连通成功！`,
+    };
   } catch (err) {
     return {
       ok: false,
-      message: `无法直连 Gemini（${err instanceof Error ? err.message : '网络受限'}）`,
+      message: `无法连接 Gemini（${err instanceof Error ? err.message : '网络受限'}）`,
     };
   }
 }

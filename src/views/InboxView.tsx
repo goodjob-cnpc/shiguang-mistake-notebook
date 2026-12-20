@@ -1,7 +1,6 @@
-import { useEffect, useRef } from 'react';
 import { Settings, ChevronRight } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
-import { pullFromWeChatEndpoint } from '../services/aiEngine';
+import { hasCloudGeminiProxy } from '../services/aiEngine';
 import { TactileButton } from '../components/ui/TactileButton';
 import { WeChatAgentBridgeCard } from '../components/inbox/WeChatAgentBridgeCard';
 import { InboxDropZone } from '../components/inbox/InboxDropZone';
@@ -10,30 +9,10 @@ import { InboxQueuePanel } from '../components/inbox/InboxQueuePanel';
 export function InboxView() {
   const aiConfig = useAppStore((s) => s.aiConfig);
   const openAISettings = useAppStore((s) => s.openAISettings);
-  const addInboxItems = useAppStore((s) => s.addInboxItems);
-  const pushToast = useAppStore((s) => s.pushToast);
 
-  const autoPulledRef = useRef(false);
-
-  // 打开收集箱时，若已配置云端同步接口则自动静默拉取一次（含飞书收集群主动拉取）
-  useEffect(() => {
-    if (autoPulledRef.current) return;
-    if (!aiConfig.autoPullWeChat || !aiConfig.syncEndpointUrl.trim()) return;
-    autoPulledRef.current = true;
-
-    void pullFromWeChatEndpoint(aiConfig.syncEndpointUrl, aiConfig.webhookToken)
-      .then((items) => {
-        const added = addInboxItems(items);
-        if (added > 0) {
-          pushToast(`已自动同步 ${added} 条来自飞书收集群 / 全平台速传的新资料！`, 'success');
-        }
-      })
-      .catch(() => {
-        // 静默失败，避免打扰日常使用；手动点同步按钮会提示具体错误
-      });
-  }, [aiConfig.autoPullWeChat, aiConfig.syncEndpointUrl, aiConfig.webhookToken, addInboxItems, pushToast]);
-
-  const geminiReady = aiConfig.gemini.enabled && Boolean(aiConfig.gemini.apiKey.trim());
+  const geminiLocalReady = aiConfig.gemini.enabled && Boolean(aiConfig.gemini.apiKey.trim());
+  const geminiProxyReady = hasCloudGeminiProxy(aiConfig);
+  const geminiReady = geminiLocalReady || geminiProxyReady;
   const openaiReady = aiConfig.openai.enabled && Boolean(aiConfig.openai.apiKey.trim());
 
   return (
@@ -75,7 +54,12 @@ export function InboxView() {
                 : 'bg-unverified-light text-slate-500 border-slate-200',
             ].join(' ')}
           >
-            1. Gemini {geminiReady ? '（已就绪）' : '（未填 Key）'}
+            1. Gemini{' '}
+            {geminiLocalReady
+              ? '（已就绪）'
+              : geminiProxyReady
+                ? '（云端代理已就绪）'
+                : '（未填 Key）'}
           </span>
           <span className="text-slate-300">→</span>
           <span

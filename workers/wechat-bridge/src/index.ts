@@ -32,6 +32,7 @@ export interface Env {
   FEISHU_APP_SECRET?: string;
   FEISHU_VERIFICATION_TOKEN?: string;
   FEISHU_CHAT_ID?: string;
+  GEMINI_API_KEY?: string;
   SYNC_TOKEN?: string;
 }
 
@@ -304,8 +305,48 @@ export default {
           feishuAppSecret: Boolean(env.FEISHU_APP_SECRET),
           feishuToken: Boolean(env.FEISHU_VERIFICATION_TOKEN),
           feishuChatId: Boolean(env.FEISHU_CHAT_ID),
+          geminiProxy: Boolean(env.GEMINI_API_KEY),
         },
       });
+    }
+
+    // 1.3 受保护的 Gemini 多模态代理接口（POST /api/gemini，密钥仅存 Cloudflare Worker Secrets）
+    if (pathname === '/api/gemini' && request.method === 'POST') {
+      if (!checkSyncAuth(request, url, env)) {
+        return jsonResponse({ error: 'Unauthorized' }, 401);
+      }
+      if (!env.GEMINI_API_KEY?.trim()) {
+        return jsonResponse(
+          { error: 'Worker 尚未配置 GEMINI_API_KEY Secret' },
+          400,
+        );
+      }
+      try {
+        const reqPayload = (await request.json()) as {
+          model?: string;
+          body?: unknown;
+        };
+        const model = (reqPayload.model || 'gemini-3.5-flash-lite').trim();
+        const upstreamUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY.trim())}`;
+        const upstreamRes = await fetch(upstreamUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(reqPayload.body ?? {}),
+        });
+        const text = await upstreamRes.text();
+        return new Response(text, {
+          status: upstreamRes.status,
+          headers: {
+            'Content-Type': upstreamRes.headers.get('Content-Type') || 'application/json; charset=utf-8',
+            ...CORS_HEADERS,
+          },
+        });
+      } catch (err) {
+        return jsonResponse(
+          { error: `Gemini 代理请求失败：${err instanceof Error ? err.message : 'unknown'}` },
+          502,
+        );
+      }
     }
 
     // 1.2 飞书主动拉取连通性测试（GET /api/feishu/test）

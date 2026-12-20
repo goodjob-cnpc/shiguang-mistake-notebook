@@ -33,25 +33,29 @@ export function WeChatAgentBridgeCard() {
   const [showFeishuGuide, setShowFeishuGuide] = useState(false);
   const [showImportBox, setShowImportBox] = useState(false);
   const [importText, setImportText] = useState('');
-  const [copiedKey, setCopiedKey] = useState<'token' | 'capture' | null>(null);
+  const [copiedKey, setCopiedKey] = useState<'token' | 'capture' | 'bind' | null>(null);
 
-  const captureBaseUrl =
+  const originPath =
     typeof window !== 'undefined'
-      ? `${window.location.origin}${window.location.pathname}?mode=capture`
-      : '?mode=capture';
+      ? `${window.location.origin}${window.location.pathname}`
+      : '';
+  const captureBaseUrl = originPath ? `${originPath}?mode=capture` : '?mode=capture';
   const captureMagicLink =
     aiConfig.syncEndpointUrl.trim() || aiConfig.webhookToken.trim()
       ? `${captureBaseUrl}#endpoint=${encodeURIComponent(aiConfig.syncEndpointUrl.trim())}&token=${encodeURIComponent(aiConfig.webhookToken.trim())}`
       : captureBaseUrl;
+  const appBindLink = `${originPath}#endpoint=${encodeURIComponent(aiConfig.syncEndpointUrl.trim())}&token=${encodeURIComponent(aiConfig.webhookToken.trim())}`;
 
-  const handleCopy = async (text: string, key: 'token' | 'capture') => {
+  const handleCopy = async (text: string, key: 'token' | 'capture' | 'bind') => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
       pushToast(
         key === 'token'
           ? '已复制同步 Token'
-          : '已复制全平台速传专属链接（含自动绑定参数）',
+          : key === 'capture'
+            ? '已复制全平台速传专属链接（含自动绑定参数）'
+            : '已复制多端一键绑定链接（在新浏览器打开一次即可免配）',
         'success',
       );
       window.setTimeout(() => setCopiedKey(null), 1800);
@@ -233,15 +237,26 @@ export function WeChatAgentBridgeCard() {
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-600 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={aiConfig.autoPullWeChat}
-              onChange={(e) => updateAIConfig({ autoPullWeChat: e.target.checked })}
-              className="w-4 h-4 accent-mastered cursor-pointer"
-            />
-            <span>打开收集箱时自动拉取云端新资料</span>
-          </label>
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
+            <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-600 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={aiConfig.autoPullWeChat}
+                onChange={(e) => updateAIConfig({ autoPullWeChat: e.target.checked })}
+                className="w-4 h-4 accent-mastered cursor-pointer"
+              />
+              <span>自动拉取飞书 / 云端新资料</span>
+            </label>
+            <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-600 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={aiConfig.autoOrganize ?? true}
+                onChange={(e) => updateAIConfig({ autoOrganize: e.target.checked })}
+                className="w-4 h-4 accent-brand cursor-pointer"
+              />
+              <span>拉取后自动批改并归档（免点击）</span>
+            </label>
+          </div>
 
           <TactileButton
             variant="surface"
@@ -284,6 +299,20 @@ export function WeChatAgentBridgeCard() {
         >
           <ExternalLink className="w-4 h-4 text-brand-dark" />
           打开速传页预览
+        </TactileButton>
+
+        <TactileButton
+          variant="surface"
+          size="sm"
+          className="min-h-[42px]"
+          onClick={() => void handleCopy(appBindLink, 'bind')}
+        >
+          {copiedKey === 'bind' ? (
+            <Check className="w-4 h-4 text-mastered-dark" />
+          ) : (
+            <Copy className="w-4 h-4 text-advanced-dark" />
+          )}
+          复制多端一键绑定链接
         </TactileButton>
 
         <TactileButton

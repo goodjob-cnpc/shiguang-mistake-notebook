@@ -243,6 +243,15 @@ export interface OpenAIEngineConfig {
   baseUrl: string;
 }
 
+export interface OrganizeReport {
+  engineUsed: AIEngineUsed;
+  modelName: string;
+  fallbackReason?: string;
+  gradingAudits: PaperGradingAudit[];
+  mistakes: Mistake[];
+  reflections: Reflection[];
+}
+
 export interface AIConfig {
   gemini: GeminiEngineConfig;
   openai: OpenAIEngineConfig;
@@ -250,6 +259,7 @@ export interface AIConfig {
   webhookToken: string;
   syncEndpointUrl: string;
   autoPullWeChat: boolean;
+  autoOrganize?: boolean;
 }
 
 export interface TimelineStageInfo {
