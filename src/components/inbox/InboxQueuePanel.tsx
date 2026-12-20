@@ -65,6 +65,7 @@ export function InboxQueuePanel() {
   const userProfile = useAppStore((s) => s.userProfile);
   const knowledgeNodes = useAppStore((s) => s.knowledgeNodes);
   const aiConfig = useAppStore((s) => s.aiConfig);
+  const cloudGeminiConfigured = useAppStore((s) => s.cloudGeminiConfigured);
   const commitOrganizedResults = useAppStore((s) => s.commitOrganizedResults);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -83,9 +84,11 @@ export function InboxQueuePanel() {
       ? `Gemini（${aiConfig.gemini.model}）`
       : hasCloudGeminiProxy(aiConfig)
         ? `Gemini（${aiConfig.gemini.model} · 云端代理）`
-        : aiConfig.openai.enabled && aiConfig.openai.apiKey.trim()
-          ? `OpenAI（${aiConfig.openai.model}）`
-          : '本地离线智能引擎';
+        : aiConfig.gemini.enabled && cloudGeminiConfigured
+          ? `Gemini（云端已配 · 输入口令解锁）`
+          : aiConfig.openai.enabled && aiConfig.openai.apiKey.trim()
+            ? `OpenAI（${aiConfig.openai.model}）`
+            : '本地离线智能引擎';
 
   const handleOrganizeAll = async () => {
     if (inboxItems.length === 0) return;

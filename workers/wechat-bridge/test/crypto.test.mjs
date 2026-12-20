@@ -414,6 +414,7 @@ test('Worker Feishu Pull Mode syncs text/image/pdf/audio/post, deduplicates acro
                       content: [
                         [{ tag: 'text', text: '并联电路各支路互不影响' }],
                         [{ tag: 'img', image_key: 'img_v3_post' }],
+                        [{ tag: 'img', image_key: 'img_v3_post_2' }],
                       ],
                     },
                   }),
@@ -433,6 +434,11 @@ test('Worker Feishu Pull Mode syncs text/image/pdf/audio/post, deduplicates acro
     if (reqUrl.includes('/resources/img_v3_post?type=image')) {
       return new Response(Buffer.from('fake-img-post'), {
         headers: { 'Content-Type': 'image/png' },
+      });
+    }
+    if (reqUrl.includes('/resources/img_v3_post_2?type=image')) {
+      return new Response(Buffer.from('fake-img-post-2'), {
+        headers: { 'Content-Type': 'image/jpeg' },
       });
     }
     if (reqUrl.includes('/resources/file_pdf_1?type=file')) {
@@ -471,8 +477,8 @@ test('Worker Feishu Pull Mode syncs text/image/pdf/audio/post, deduplicates acro
     const first = await res.json();
     assert.equal(first.feishuSync.enabled, true);
     assert.equal(first.feishuSync.chatsCount, 1);
-    assert.equal(first.feishuSync.pulledCount, 5);
-    assert.equal(first.items.length, 5);
+    assert.equal(first.feishuSync.pulledCount, 6);
+    assert.equal(first.items.length, 6);
     assert.equal(first.items.some((i) => i.id === 'fs_om_app_skip'), false);
 
     const textItem = first.items.find((i) => i.id === 'fs_om_pull_text');
@@ -491,11 +497,14 @@ test('Worker Feishu Pull Mode syncs text/image/pdf/audio/post, deduplicates acro
     assert.equal(audioItem.kind, 'audio');
     assert.equal(audioItem.attachmentDataUrl.startsWith('data:audio/ogg;base64,'), true);
 
-    const postItem = first.items.find((i) => i.id === 'fs_om_pull_post');
+    const postItem = first.items.find((i) => i.id === 'fs_om_pull_post_1');
     assert.equal(postItem.kind, 'photo');
     assert.equal(postItem.content.includes('物理错题'), true);
     assert.equal(postItem.content.includes('并联电路各支路互不影响'), true);
     assert.equal(postItem.imageDataUrl.startsWith('data:image/png;base64,'), true);
+    const postItem2 = first.items.find((i) => i.id === 'fs_om_pull_post_2');
+    assert.equal(postItem2.kind, 'photo');
+    assert.equal(postItem2.imageDataUrl.startsWith('data:image/jpeg;base64,'), true);
 
     // 2. Second GET /api/inbox does not duplicate
     res = await worker.fetch(
@@ -505,9 +514,9 @@ test('Worker Feishu Pull Mode syncs text/image/pdf/audio/post, deduplicates acro
     );
     const second = await res.json();
     assert.equal(second.feishuSync.pulledCount, 0);
-    assert.equal(second.items.length, 5);
+    assert.equal(second.items.length, 6);
 
-    // 3. ACK removes all 5; third GET stays empty thanks to feishu_synced_ids
+    // 3. ACK removes all 6; third GET stays empty thanks to feishu_synced_ids
     res = await worker.fetch(
       new Request('https://example.com/api/inbox/ack', {
         method: 'POST',
@@ -518,7 +527,7 @@ test('Worker Feishu Pull Mode syncs text/image/pdf/audio/post, deduplicates acro
       ctx,
     );
     const ack = await res.json();
-    assert.equal(ack.removed, 5);
+    assert.equal(ack.removed, 6);
 
     res = await worker.fetch(
       new Request('https://example.com/api/inbox', { headers: authHeaders }),

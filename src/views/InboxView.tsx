@@ -8,10 +8,12 @@ import { InboxQueuePanel } from '../components/inbox/InboxQueuePanel';
 
 export function InboxView() {
   const aiConfig = useAppStore((s) => s.aiConfig);
+  const cloudGeminiConfigured = useAppStore((s) => s.cloudGeminiConfigured);
   const openAISettings = useAppStore((s) => s.openAISettings);
 
   const geminiLocalReady = aiConfig.gemini.enabled && Boolean(aiConfig.gemini.apiKey.trim());
   const geminiProxyReady = hasCloudGeminiProxy(aiConfig);
+  const geminiCloudLocked = aiConfig.gemini.enabled && cloudGeminiConfigured && !geminiLocalReady && !geminiProxyReady;
   const geminiReady = geminiLocalReady || geminiProxyReady;
   const openaiReady = aiConfig.openai.enabled && Boolean(aiConfig.openai.apiKey.trim());
 
@@ -51,15 +53,19 @@ export function InboxView() {
               'px-2.5 py-1 rounded-xl border',
               geminiReady
                 ? 'bg-brand-light text-brand-dark border-brand/40'
-                : 'bg-unverified-light text-slate-500 border-slate-200',
+                : geminiCloudLocked
+                  ? 'bg-pending-light text-pending-dark border-pending/40'
+                  : 'bg-unverified-light text-slate-500 border-slate-200',
             ].join(' ')}
           >
             1. Gemini{' '}
             {geminiLocalReady
               ? '（已就绪）'
               : geminiProxyReady
-                ? '（云端代理已就绪）'
-                : '（未填 Key）'}
+                ? '（云端已就绪）'
+                : geminiCloudLocked
+                  ? '（云端已配 · 待解锁）'
+                  : '（未填 Key）'}
           </span>
           <span className="text-slate-300">→</span>
           <span

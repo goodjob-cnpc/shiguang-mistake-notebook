@@ -356,7 +356,7 @@ function stripFeishuMentions(raw: string): string {
 
 function extractPostContent(parsed: FeishuRawPostBlock): {
   text: string;
-  imageKey?: string;
+  imageKeys: string[];
 } {
   const block =
     parsed.content
@@ -366,7 +366,8 @@ function extractPostContent(parsed: FeishuRawPostBlock): {
   if (block.title?.trim()) {
     lines.push(block.title.trim());
   }
-  let imageKey: string | undefined;
+  const imageKeys: string[] = [];
+  const seenKeys = new Set<string>();
   for (const row of block.content ?? []) {
     if (!Array.isArray(row)) continue;
     const rowParts: string[] = [];
@@ -376,14 +377,15 @@ function extractPostContent(parsed: FeishuRawPostBlock): {
         rowParts.push(el.text);
       } else if (el.tag === 'a' && typeof el.text === 'string') {
         rowParts.push(el.text);
-      } else if (el.tag === 'img' && el.image_key && !imageKey) {
-        imageKey = el.image_key;
+      } else if (el.tag === 'img' && el.image_key && !seenKeys.has(el.image_key)) {
+        seenKeys.add(el.image_key);
+        imageKeys.push(el.image_key);
       }
     }
     const joined = stripFeishuMentions(rowParts.join(''));
     if (joined) lines.push(joined);
   }
-  return { text: lines.join('\n').trim(), imageKey };
+  return { text: lines.join('\n').trim(), imageKeys };
 }
 
 export async function pullFeishuGroupMessages(
@@ -632,31 +634,56 @@ export async function pullFeishuGroupMessages(
         }
 
         if (msgType === 'post') {
-          const { text, imageKey } = extractPostContent(
+          const { text, imageKeys } = extractPostContent(
             parsedContent as FeishuRawPostBlock,
           );
-          let dl: { dataUrl: string; mimeType: string } | null = null;
-          if (imageKey && mediaDownloads < MAX_MEDIA_DOWNLOADS_PER_PULL) {
-            mediaDownloads += 1;
-            dl = await downloadFeishuMessageResource(
-              messageId,
-              imageKey,
-              'image',
-              token,
-            );
+          if (imageKeys.length > 0) {
+            let pushedAny = false;
+            for (let i = 0; i < imageKeys.length; i += 1) {
+              let dl: { dataUrl: string; mimeType: string } | null = null;
+              if (mediaDownloads < MAX_MEDIA_DOWNLOADS_PER_PULL) {
+                mediaDownloads += 1;
+                dl = await downloadFeishuMessageResource(
+                  messageId,
+                  imageKeys[i],
+                  'image',
+                  token,
+                );
+              }
+              if (!dl && !text) continue;
+              items.push({
+                id: imageKeys.length === 1 ? itemId : `${itemId}_${i + 1}`,
+                kind: dl ? 'photo' : 'text',
+                sourceChannel: 'feishu_bot',
+                sourceLabel:
+                  imageKeys.length > 1
+                    ? `飞书收集群 · 图文 (${i + 1}/${imageKeys.length})`
+                    : dl
+                      ? '飞书收集群 · 图文'
+                      : '飞书收集群 · 富文本',
+                content:
+                  text ||
+                  (imageKeys.length > 1
+                    ? `（飞书收集群第 ${i + 1}/${imageKeys.length} 张图片，待 Gemini 批改识别）`
+                    : '（飞书收集群图文消息，待 Gemini 识别）'),
+                imageDataUrl: dl?.dataUrl,
+                attachmentMimeType: dl?.mimeType,
+                createdAt: today,
+              });
+              pushedAny = true;
+            }
+            if (pushedAny) newSyncedIds.push(messageId);
+          } else if (text) {
+            items.push({
+              id: itemId,
+              kind: 'text',
+              sourceChannel: 'feishu_bot',
+              sourceLabel: '飞书收集群 · 富文本',
+              content: text,
+              createdAt: today,
+            });
+            newSyncedIds.push(messageId);
           }
-          if (!text && !dl) continue;
-          items.push({
-            id: itemId,
-            kind: dl ? 'photo' : 'text',
-            sourceChannel: 'feishu_bot',
-            sourceLabel: dl ? '飞书收集群 · 图文' : '飞书收集群 · 富文本',
-            content: text || '（飞书收集群图文消息，待 Gemini 识别）',
-            imageDataUrl: dl?.dataUrl,
-            attachmentMimeType: dl?.mimeType,
-            createdAt: today,
-          });
-          newSyncedIds.push(messageId);
         }
       }
     }

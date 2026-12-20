@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { formatGradeDisplay, type NavTab } from '../../types/schema';
+import { hasCloudGeminiProxy } from '../../services/aiEngine';
 import { XiaoSiFox } from '../mascot/XiaoSiFox';
 import { AvatarBadge } from '../mascot/AvatarBadge';
 
@@ -39,6 +40,7 @@ export function Sidebar() {
   const openProfileModal = useAppStore((s) => s.openProfileModal);
   const openAISettings = useAppStore((s) => s.openAISettings);
   const aiConfig = useAppStore((s) => s.aiConfig);
+  const cloudGeminiConfigured = useAppStore((s) => s.cloudGeminiConfigured);
   const isMobileDrawerOpen = useAppStore((s) => s.isMobileDrawerOpen);
   const setMobileDrawerOpen = useAppStore((s) => s.setMobileDrawerOpen);
   const mistakes = useAppStore((s) => s.mistakes);
@@ -48,9 +50,13 @@ export function Sidebar() {
   const activeEngineTag =
     aiConfig.gemini.enabled && aiConfig.gemini.apiKey.trim()
       ? { label: 'Gemini 优先', cls: 'bg-brand-light text-brand-dark' }
-      : aiConfig.openai.enabled && aiConfig.openai.apiKey.trim()
-        ? { label: 'OpenAI 优先', cls: 'bg-pending-light text-pending-dark' }
-        : { label: '本地兜底', cls: 'bg-mastered-light text-mastered-dark' };
+      : hasCloudGeminiProxy(aiConfig)
+        ? { label: 'Gemini 云端', cls: 'bg-brand-light text-brand-dark' }
+        : aiConfig.gemini.enabled && cloudGeminiConfigured
+          ? { label: 'Gemini 待解锁', cls: 'bg-pending-light text-pending-dark' }
+          : aiConfig.openai.enabled && aiConfig.openai.apiKey.trim()
+            ? { label: 'OpenAI 优先', cls: 'bg-pending-light text-pending-dark' }
+            : { label: '本地兜底', cls: 'bg-mastered-light text-mastered-dark' };
 
   const renderBadge = (type?: NavItemConfig['badgeType']) => {
     if (type === 'mistakes') {

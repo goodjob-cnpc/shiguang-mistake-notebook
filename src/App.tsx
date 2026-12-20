@@ -8,6 +8,7 @@ import {
   hasValidCloudSession,
   organizeInboxBatch,
   pullCloudInboxWithMeta,
+  resolveSyncEndpointUrl,
 } from './services/aiEngine';
 import { GrowthView } from './views/GrowthView';
 import { MistakesView } from './views/MistakesView';
@@ -46,6 +47,28 @@ export function App() {
       '',
       `${window.location.pathname}${window.location.search}`,
     );
+  }, [isCaptureMode]);
+
+  // 1.5 探测云端 Worker /health 以准确展示 Gemini 云端代理配置状态（不泄露任何密钥）
+  useEffect(() => {
+    if (isCaptureMode) return;
+    const endpoint = resolveSyncEndpointUrl(useAppStore.getState().aiConfig.syncEndpointUrl);
+    let healthUrl = '';
+    try {
+      healthUrl = `${new URL(endpoint).origin}/health`;
+    } catch {
+      return;
+    }
+    void fetch(healthUrl)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { configured?: { geminiProxy?: boolean } } | null) => {
+        if (typeof data?.configured?.geminiProxy === 'boolean') {
+          useAppStore.getState().setCloudGeminiConfigured(data.configured.geminiProxy);
+        }
+      })
+      .catch(() => {
+        // 网络暂不可达时保持默认显示，不打扰使用
+      });
   }, [isCaptureMode]);
 
   // 2. 全局零点击全自动流水线：仅在口令解锁后的有效签名会话下自动拉取飞书收集群 → AI 批改/二次校验并归档

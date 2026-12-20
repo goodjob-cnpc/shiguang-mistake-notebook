@@ -111,6 +111,7 @@ interface AppState extends PersistedSlice {
   isMobileDrawerOpen: boolean;
   autoSyncStage: 'idle' | 'pulling' | 'organizing';
   autoSyncMessage: string | null;
+  cloudGeminiConfigured: boolean;
   lastOrganizeReport: OrganizeReport | null;
   toasts: ToastItem[];
 
@@ -160,6 +161,7 @@ interface AppState extends PersistedSlice {
     stage: 'idle' | 'pulling' | 'organizing',
     message?: string | null,
   ) => void;
+  setCloudGeminiConfigured: (val: boolean) => void;
   setLastOrganizeReport: (report: OrganizeReport | null) => void;
   updateProfile: (partial: Partial<Omit<UserProfile, 'id' | 'stage'>>) => void;
   pushToast: (message: string, tone?: ToastTone) => void;
@@ -202,6 +204,7 @@ export const useAppStore = create<AppState>()(
       isMobileDrawerOpen: false,
       autoSyncStage: 'idle',
       autoSyncMessage: null,
+      cloudGeminiConfigured: true,
       lastOrganizeReport: null,
       toasts: [],
 
@@ -605,6 +608,10 @@ export const useAppStore = create<AppState>()(
 
       setAutoSyncState: (stage, message = null) => {
         set({ autoSyncStage: stage, autoSyncMessage: message });
+      },
+
+      setCloudGeminiConfigured: (val) => {
+        set({ cloudGeminiConfigured: val });
       },
 
       setLastOrganizeReport: (report) => {
