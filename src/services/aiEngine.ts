@@ -448,14 +448,75 @@ export function getWorkerGeminiProxyUrl(syncEndpointUrl: string): string | null 
   }
 }
 
+export function getActiveCloudToken(aiConfig: AIConfig): string {
+  const session = aiConfig.cloudSessionToken?.trim() ?? '';
+  const exp = aiConfig.cloudSessionExpiresAt ?? 0;
+  if (session && (!exp || exp > Date.now())) {
+    return session;
+  }
+  const staticToken = aiConfig.webhookToken?.trim() ?? '';
+  if (staticToken && staticToken !== 'sg_demo_wechat_sync') {
+    return staticToken;
+  }
+  return '';
+}
+
+export function hasValidCloudSession(aiConfig: AIConfig): boolean {
+  return Boolean(
+    aiConfig.syncEndpointUrl.trim() && getActiveCloudToken(aiConfig),
+  );
+}
+
 export function hasCloudGeminiProxy(aiConfig: AIConfig): boolean {
-  const token = aiConfig.webhookToken.trim();
   return Boolean(
     aiConfig.gemini.enabled &&
       getWorkerGeminiProxyUrl(aiConfig.syncEndpointUrl) &&
-      token &&
-      token !== 'sg_demo_wechat_sync',
+      getActiveCloudToken(aiConfig),
   );
+}
+
+export async function loginWithPasscode(
+  syncEndpointUrl: string,
+  passcode: string,
+): Promise<{ sessionToken: string; expiresAt: number }> {
+  const cleanUrl = syncEndpointUrl.trim();
+  if (!cleanUrl) {
+    throw new Error('缺少云端同步地址配置');
+  }
+  let loginUrl = '';
+  try {
+    loginUrl = `${new URL(cleanUrl).origin}/api/auth/login`;
+  } catch {
+    throw new Error('云端同步地址格式无效');
+  }
+  const res = await fetch(loginUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ passcode: passcode.trim() }),
+  });
+  let payload: {
+    ok?: boolean;
+    sessionToken?: string;
+    expiresAt?: number;
+    error?: string;
+    remainingAttempts?: number;
+  } = {};
+  try {
+    payload = (await res.json()) as typeof payload;
+  } catch {
+    // ignore parse error
+  }
+  if (!res.ok || !payload.sessionToken) {
+    const extra =
+      typeof payload.remainingAttempts === 'number' && res.status === 401
+        ? `（剩余 ${payload.remainingAttempts} 次机会）`
+        : '';
+    throw new Error(`${payload.error || `解锁失败（HTTP ${res.status}）`}${extra}`);
+  }
+  return {
+    sessionToken: payload.sessionToken,
+    expiresAt: payload.expiresAt ?? Date.now() + 7 * 24 * 3600 * 1000,
+  };
 }
 
 export function hasRealAIEngine(aiConfig: AIConfig): boolean {
@@ -491,7 +552,7 @@ async function callGeminiRaw(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Shiguang-Token': proxy.token,
+        Authorization: `Bearer ${proxy.token}`,
       },
       body: JSON.stringify({ model, body: requestBody }),
     });
@@ -930,11 +991,10 @@ export async function organizeInboxBatch(
 
   // 优先级 1：Google AI Studio (Gemini — 支持本地 Key 或 Cloudflare Worker 受保护云端代理)
   const proxyUrl = getWorkerGeminiProxyUrl(aiConfig.syncEndpointUrl);
+  const activeToken = getActiveCloudToken(aiConfig);
   const proxyConfig =
-    proxyUrl &&
-    aiConfig.webhookToken.trim() &&
-    aiConfig.webhookToken.trim() !== 'sg_demo_wechat_sync'
-      ? { proxyUrl, token: aiConfig.webhookToken.trim() }
+    proxyUrl && activeToken
+      ? { proxyUrl, token: activeToken }
       : undefined;
 
   if (aiConfig.gemini.enabled && (aiConfig.gemini.apiKey.trim() || proxyConfig)) {
@@ -1098,10 +1158,15 @@ export async function pullCloudInboxWithMeta(
     method: 'GET',
     headers: {
       Accept: 'application/json',
-      ...(webhookToken.trim() ? { 'X-Shiguang-Token': webhookToken.trim() } : {}),
+      ...(webhookToken.trim()
+        ? { Authorization: `Bearer ${webhookToken.trim()}` }
+        : {}),
     },
   });
 
+  if (res.status === 401) {
+    throw new Error('401 云端会话已过期或未解锁，请重新输入口令解锁');
+  }
   if (!res.ok) {
     throw new Error(`同步接口返回 HTTP ${res.status}`);
   }
@@ -1183,7 +1248,9 @@ export async function ackWeChatEndpoint(
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(webhookToken.trim() ? { 'X-Shiguang-Token': webhookToken.trim() } : {}),
+        ...(webhookToken.trim()
+          ? { Authorization: `Bearer ${webhookToken.trim()}` }
+          : {}),
       },
       body: JSON.stringify({ ids }),
     });

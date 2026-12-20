@@ -596,3 +596,154 @@ test('Worker POST /api/gemini enforces auth and relays Gemini generateContent', 
     globalThis.fetch = originalFetch;
   }
 });
+
+test('Worker enforces CORS allowlist, blocks query ?token=, supports passcode login HMAC sessions, brute-force lockout, and Gemini daily limit', async () => {
+  const store = new Map();
+  const env = {
+    INBOX_KV: {
+      get: async (k) => store.get(k) ?? null,
+      put: async (k, v) => {
+        store.set(k, v);
+      },
+    },
+    SYNC_TOKEN: 'sg_rotated_server_token',
+    APP_PASSCODE: 'SG-TEST1234',
+    SESSION_SECRET: 'hmac_secret_for_unit_tests_only',
+    GEMINI_API_KEY: 'mock_gemini_key',
+    GEMINI_DAILY_LIMIT: '2',
+  };
+  const ctx = { waitUntil: () => {} };
+
+  // 1. Untrusted browser Origin blocked with 403
+  let res = await worker.fetch(
+    new Request('https://example.com/api/inbox', {
+      headers: { Origin: 'https://evil.example.com' },
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 403);
+
+  // 2. ?token= query param is rejected with 401
+  res = await worker.fetch(
+    new Request('https://example.com/api/inbox?token=sg_rotated_server_token', {
+      headers: { Origin: 'https://goodjob-cnpc.github.io' },
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 401);
+  assert.equal(
+    res.headers.get('Access-Control-Allow-Origin'),
+    'https://goodjob-cnpc.github.io',
+  );
+
+  // 3. Brute-force lockout: 5 failed logins -> 6th returns 429
+  for (let i = 0; i < 5; i += 1) {
+    res = await worker.fetch(
+      new Request('https://example.com/api/auth/login', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '1.2.3.4',
+          Origin: 'https://goodjob-cnpc.github.io',
+        },
+        body: JSON.stringify({ passcode: 'WRONG' }),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(res.status, 401);
+  }
+  res = await worker.fetch(
+    new Request('https://example.com/api/auth/login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '1.2.3.4',
+        Origin: 'https://goodjob-cnpc.github.io',
+      },
+      body: JSON.stringify({ passcode: 'SG-TEST1234' }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 429);
+
+  // 4. Valid login from another IP issues sgs1.* signed session token
+  res = await worker.fetch(
+    new Request('https://example.com/api/auth/login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '5.6.7.8',
+        Origin: 'https://goodjob-cnpc.github.io',
+      },
+      body: JSON.stringify({ passcode: 'SG-TEST1234' }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 200);
+  const loginData = await res.json();
+  assert.equal(loginData.sessionToken.startsWith('sgs1.'), true);
+
+  // 5. Session token unlocks /api/auth/verify & /api/inbox; tampered fails 401
+  res = await worker.fetch(
+    new Request('https://example.com/api/auth/verify', {
+      headers: { Authorization: `Bearer ${loginData.sessionToken}` },
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 200);
+
+  res = await worker.fetch(
+    new Request('https://example.com/api/auth/verify', {
+      headers: { Authorization: `Bearer ${loginData.sessionToken}tamper` },
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 401);
+
+  // 6. Gemini daily limit (set to 2 in test env) returns 429 on 3rd call
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify({ candidates: [] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  try {
+    for (let i = 0; i < 2; i += 1) {
+      res = await worker.fetch(
+        new Request('https://example.com/api/gemini', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${loginData.sessionToken}`,
+          },
+          body: JSON.stringify({ model: 'gemini-3.5-flash-lite', body: {} }),
+        }),
+        env,
+        ctx,
+      );
+      assert.equal(res.status, 200);
+    }
+    res = await worker.fetch(
+      new Request('https://example.com/api/gemini', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${loginData.sessionToken}`,
+        },
+        body: JSON.stringify({ model: 'gemini-3.5-flash-lite', body: {} }),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(res.status, 429);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

@@ -77,7 +77,9 @@ export const DEFAULT_AI_CONFIG: AIConfig = {
     baseUrl: 'https://api.openai.com/v1',
   },
   enableLocalFallback: true,
-  webhookToken: 'sg_demo_wechat_sync',
+  webhookToken: '',
+  cloudSessionToken: '',
+  cloudSessionExpiresAt: 0,
   syncEndpointUrl: 'https://shiguang-wechat-bridge.wechat-bridge.workers.dev/api/inbox',
   autoPullWeChat: true,
   autoOrganize: true,
@@ -132,6 +134,7 @@ interface AppState extends PersistedSlice {
   openAISettings: () => void;
   closeAISettings: () => void;
   updateAIConfig: (partial: Partial<AIConfig>) => void;
+  clearCloudSession: () => void;
   regenerateWebhookToken: () => void;
   addInboxItem: (item: InboxItem) => void;
   addInboxItems: (items: InboxItem[]) => number;
@@ -411,6 +414,18 @@ export const useAppStore = create<AppState>()(
             ...partial,
           },
         }));
+      },
+
+      clearCloudSession: () => {
+        set((state) => ({
+          aiConfig: {
+            ...state.aiConfig,
+            webhookToken: '',
+            cloudSessionToken: '',
+            cloudSessionExpiresAt: 0,
+          },
+        }));
+        get().pushToast('已锁定并退出云端安全会话', 'info');
       },
 
       regenerateWebhookToken: () => {
@@ -709,6 +724,26 @@ export const useAppStore = create<AppState>()(
         };
         return safeStorage;
       }),
+      onRehydrateStorage: () => (state) => {
+        if (!state) return;
+        const legacyToken = state.aiConfig.webhookToken?.trim() ?? '';
+        if (
+          legacyToken === 'sg_demo_wechat_sync' ||
+          legacyToken.startsWith('sg_yRry')
+        ) {
+          state.updateAIConfig({ webhookToken: '' });
+        }
+        if (
+          state.aiConfig.cloudSessionToken &&
+          state.aiConfig.cloudSessionExpiresAt &&
+          state.aiConfig.cloudSessionExpiresAt <= Date.now()
+        ) {
+          state.updateAIConfig({
+            cloudSessionToken: '',
+            cloudSessionExpiresAt: 0,
+          });
+        }
+      },
       partialize: (state) => ({
         userProfile: state.userProfile,
         knowledgeNodes: state.knowledgeNodes,

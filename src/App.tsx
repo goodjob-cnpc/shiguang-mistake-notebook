@@ -3,7 +3,9 @@ import { AppShell } from './components/layout/AppShell';
 import { useAppStore } from './store/useAppStore';
 import {
   ackWeChatEndpoint,
+  getActiveCloudToken,
   hasRealAIEngine,
+  hasValidCloudSession,
   organizeInboxBatch,
   pullCloudInboxWithMeta,
 } from './services/aiEngine';
@@ -23,7 +25,7 @@ export function App() {
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('mode') === 'capture';
 
-  // 1. 支持通过 URL hash 一键自动绑定云端同步配置（#endpoint=...&token=...&clean=1）
+  // 1. 仅允许 #clean=1 清理旧演示数据；严禁从 URL hash 读取或暴露任何密钥/Token
   useEffect(() => {
     if (isCaptureMode || hashHandledRef.current) return;
     hashHandledRef.current = true;
@@ -31,39 +33,20 @@ export function App() {
     const hash = window.location.hash;
     if (!hash || hash.length < 2) return;
     const params = new URLSearchParams(hash.slice(1));
-    const endpoint = params.get('endpoint')?.trim();
-    const token = params.get('token')?.trim();
-    const shouldClean = params.get('clean') === '1';
-
-    if (endpoint || token || shouldClean) {
+    if (params.get('clean') === '1') {
       const store = useAppStore.getState();
-      if (shouldClean) {
-        const hasSeedData = store.mistakes.some((m) => m.id.startsWith('m_seed_'));
-        if (hasSeedData) {
-          store.clearBusinessData();
-        }
+      if (store.mistakes.some((m) => m.id.startsWith('m_seed_'))) {
+        store.clearBusinessData();
       }
-      store.updateAIConfig({
-        ...(endpoint ? { syncEndpointUrl: endpoint } : {}),
-        ...(token ? { webhookToken: token } : {}),
-        autoPullWeChat: true,
-        autoOrganize: true,
-      });
-      store.pushToast(
-        shouldClean
-          ? '已自动绑定云端与 Gemini 代理，并清理旧演示数据（档案已保留）'
-          : '已自动绑定云端收集箱与 Gemini 代理，开启全自动同步批改！',
-        'success',
-      );
-      window.history.replaceState(
-        null,
-        '',
-        `${window.location.pathname}${window.location.search}`,
-      );
     }
+    window.history.replaceState(
+      null,
+      '',
+      `${window.location.pathname}${window.location.search}`,
+    );
   }, [isCaptureMode]);
 
-  // 2. 全局零点击全自动流水线：自动拉取飞书收集群 / 云端收集箱 → 自动交由 AI 批改/二次校验并归档
+  // 2. 全局零点击全自动流水线：仅在口令解锁后的有效签名会话下自动拉取飞书收集群 → AI 批改/二次校验并归档
   useEffect(() => {
     if (isCaptureMode) return;
 
@@ -72,12 +55,9 @@ export function App() {
       const store = useAppStore.getState();
       const { aiConfig } = store;
       const endpoint = aiConfig.syncEndpointUrl.trim();
-      const token = aiConfig.webhookToken.trim();
+      const activeToken = getActiveCloudToken(aiConfig);
       const canPullCloud = Boolean(
-        aiConfig.autoPullWeChat &&
-          endpoint &&
-          token &&
-          token !== 'sg_demo_wechat_sync',
+        aiConfig.autoPullWeChat && hasValidCloudSession(aiConfig),
       );
       const canAutoOrganize = Boolean(
         (aiConfig.autoOrganize ?? true) && hasRealAIEngine(aiConfig),
@@ -95,7 +75,7 @@ export function App() {
           try {
             const { items: pulled, feishuSync } = await pullCloudInboxWithMeta(
               endpoint,
-              token,
+              activeToken,
             );
             if (pulled.length > 0) {
               const added = useAppStore.getState().addInboxItems(pulled);
@@ -105,10 +85,14 @@ export function App() {
                   .pushToast(`已自动拉取 ${added} 条新资料`, 'info');
               }
             } else if (feishuSync?.error) {
-              // 静默不打扰；手动点同步会提示详情
               console.warn('Feishu auto-pull warning:', feishuSync.error);
             }
           } catch (err) {
+            const msg = err instanceof Error ? err.message : '';
+            if (msg.includes('401')) {
+              useAppStore.getState().clearCloudSession();
+              return;
+            }
             console.warn('Cloud auto-pull skipped:', err);
           }
         }
@@ -133,7 +117,7 @@ export function App() {
 
           latestState.setAutoSyncState(
             'organizing',
-            `正在自动批改与二次校验 ${itemsToProcess.length} 份资料并归类错题（${latestState.aiConfig.gemini.apiKey.trim() ? latestState.aiConfig.gemini.model : 'Gemini 云端代理'}）...`,
+            `正在自动批改与二次校验 ${itemsToProcess.length} 份资料并归类错题（${latestState.aiConfig.gemini.apiKey.trim() ? latestState.aiConfig.gemini.model : 'Gemini 安全云代理'}）...`,
           );
 
           const result = await organizeInboxBatch(
@@ -153,10 +137,11 @@ export function App() {
           );
           afterState.setLastOrganizeReport(result);
 
-          if (latestState.aiConfig.syncEndpointUrl.trim() && cloudIds.length > 0) {
+          const ackToken = getActiveCloudToken(afterState.aiConfig);
+          if (afterState.aiConfig.syncEndpointUrl.trim() && ackToken && cloudIds.length > 0) {
             void ackWeChatEndpoint(
-              latestState.aiConfig.syncEndpointUrl,
-              latestState.aiConfig.webhookToken,
+              afterState.aiConfig.syncEndpointUrl,
+              ackToken,
               cloudIds,
             );
           }
@@ -167,12 +152,14 @@ export function App() {
           );
         }
       } catch (err) {
-        useAppStore
-          .getState()
-          .pushToast(
-            `自动批改暂未完成：${err instanceof Error ? err.message : '请稍后重试'}`,
-            'warning',
-          );
+        const msg = err instanceof Error ? err.message : '请稍后重试';
+        if (msg.includes('401')) {
+          useAppStore.getState().clearCloudSession();
+        } else {
+          useAppStore
+            .getState()
+            .pushToast(`自动批改暂未完成：${msg}`, 'warning');
+        }
       } finally {
         useAppStore.getState().setAutoSyncState('idle', null);
         inFlightRef.current = false;

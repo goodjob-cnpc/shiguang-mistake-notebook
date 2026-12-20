@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Camera,
   Image as ImageIcon,
@@ -10,11 +10,17 @@ import {
   AlertCircle,
   ExternalLink,
   Loader2,
-  Cloud,
-  HardDrive,
+  ShieldCheck,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { compressImageFile } from '../utils/imageUtils';
+import {
+  getActiveCloudToken,
+  hasValidCloudSession,
+  loginWithPasscode,
+} from '../services/aiEngine';
 import { XiaoSiFox } from '../components/mascot/XiaoSiFox';
 import { TactileButton } from '../components/ui/TactileButton';
 
@@ -56,6 +62,7 @@ interface CaptureLog {
 export function QuickCaptureView() {
   const aiConfig = useAppStore((s) => s.aiConfig);
   const updateAIConfig = useAppStore((s) => s.updateAIConfig);
+  const clearCloudSession = useAppStore((s) => s.clearCloudSession);
   const addInboxItem = useAppStore((s) => s.addInboxItem);
 
   const cameraRef = useRef<HTMLInputElement>(null);
@@ -66,6 +73,8 @@ export function QuickCaptureView() {
   const streamRef = useRef<MediaStream | null>(null);
   const timerRef = useRef<number | null>(null);
 
+  const [passcode, setPasscode] = useState('');
+  const [unlocking, setUnlocking] = useState(false);
   const [text, setText] = useState('');
   const [uploading, setUploading] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -75,32 +84,6 @@ export function QuickCaptureView() {
     text: string;
   } | null>(null);
   const [logs, setLogs] = useState<CaptureLog[]>([]);
-  const [configLoadedFromHash, setConfigLoadedFromHash] = useState(false);
-
-  // 自动读取 URL hash 中的 #endpoint=...&token=... 并写入 localStorage，随后清除 hash
-  useEffect(() => {
-    const hash = window.location.hash;
-    if (!hash || hash.length < 2) return;
-    const params = new URLSearchParams(hash.slice(1));
-    const endpoint = params.get('endpoint')?.trim();
-    const token = params.get('token')?.trim();
-    if (endpoint || token) {
-      updateAIConfig({
-        ...(endpoint ? { syncEndpointUrl: endpoint } : {}),
-        ...(token ? { webhookToken: token } : {}),
-      });
-      setConfigLoadedFromHash(true);
-      setStatusMsg({
-        type: 'success',
-        text: '已自动导入云端同步配置，本机可直接免登录速传！',
-      });
-      window.history.replaceState(
-        null,
-        '',
-        `${window.location.pathname}${window.location.search}`,
-      );
-    }
-  }, [updateAIConfig]);
 
   useEffect(() => {
     return () => {
@@ -109,12 +92,45 @@ export function QuickCaptureView() {
     };
   }, []);
 
-  const hasCloudConfig = Boolean(aiConfig.syncEndpointUrl.trim());
+  const isUnlocked = hasValidCloudSession(aiConfig);
 
   const pushLog = (label: string, mode: 'cloud' | 'local') => {
     const now = new Date();
     const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     setLogs((prev) => [{ id: `${Date.now()}`, label, mode, time }, ...prev].slice(0, 6));
+  };
+
+  const handleUnlock = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!passcode.trim()) {
+      setStatusMsg({ type: 'warning', text: '请输入个人访问口令' });
+      return;
+    }
+    setUnlocking(true);
+    setStatusMsg(null);
+    try {
+      const { sessionToken, expiresAt } = await loginWithPasscode(
+        aiConfig.syncEndpointUrl,
+        passcode,
+      );
+      updateAIConfig({
+        cloudSessionToken: sessionToken,
+        cloudSessionExpiresAt: expiresAt,
+        webhookToken: '',
+      });
+      setPasscode('');
+      setStatusMsg({
+        type: 'success',
+        text: '口令解锁成功（7 天安全会话），现在拍照/传 PDF/语音都会直接同步到云端！',
+      });
+    } catch (err) {
+      setStatusMsg({
+        type: 'error',
+        text: err instanceof Error ? err.message : '解锁失败，请检查口令',
+      });
+    } finally {
+      setUnlocking(false);
+    }
   };
 
   const uploadToCloudOrLocal = async (params: {
@@ -133,7 +149,8 @@ export function QuickCaptureView() {
 
     try {
       const endpoint = aiConfig.syncEndpointUrl.trim();
-      if (endpoint) {
+      const activeToken = getActiveCloudToken(aiConfig);
+      if (endpoint && activeToken) {
         const form = new FormData();
         form.append('kind', params.kind);
         form.append('sourceChannel', 'quick_capture');
@@ -145,25 +162,26 @@ export function QuickCaptureView() {
 
         const res = await fetch(endpoint, {
           method: 'POST',
-          headers: aiConfig.webhookToken.trim()
-            ? { 'X-Shiguang-Token': aiConfig.webhookToken.trim() }
-            : undefined,
+          headers: { Authorization: `Bearer ${activeToken}` },
           body: form,
         });
 
+        if (res.status === 401) {
+          clearCloudSession();
+          throw new Error('会话已过期，请重新输入口令解锁');
+        }
         if (!res.ok) {
           throw new Error(`云端返回 HTTP ${res.status}`);
         }
         setText('');
         setStatusMsg({
           type: 'success',
-          text: `已上传至云端收集箱（${params.sourceLabel}），周末打开电脑自动拉取整理！`,
+          text: `已安全上传至云端收集箱（${params.sourceLabel}），打开电脑自动批改归档！`,
         });
         pushLog(params.sourceLabel, 'cloud');
         return;
       }
 
-      // 未配置云端地址时保存在本机队列
       addInboxItem({
         id: `qc_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
         kind: params.kind,
@@ -179,11 +197,10 @@ export function QuickCaptureView() {
       setText('');
       setStatusMsg({
         type: 'warning',
-        text: '当前未配置云端地址，已暂存本机收集箱（可通过电脑端复制专属速传链接自动绑定）。',
+        text: '当前未解锁云端会话，已暂存本机队列；输入上方口令解锁即可直传云端。',
       });
       pushLog(params.sourceLabel, 'local');
     } catch (err) {
-      // 网络失败时兜底存入本机队列
       addInboxItem({
         id: `qc_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
         kind: params.kind,
@@ -198,7 +215,7 @@ export function QuickCaptureView() {
       });
       setStatusMsg({
         type: 'error',
-        text: `云端上传失败（${err instanceof Error ? err.message : '网络异常'}），已自动暂存本机收集箱。`,
+        text: `云端上传失败（${err instanceof Error ? err.message : '网络异常'}），已暂存本机。`,
       });
       pushLog(params.sourceLabel, 'local');
     } finally {
@@ -214,7 +231,7 @@ export function QuickCaptureView() {
       await uploadToCloudOrLocal({
         kind: 'photo',
         sourceLabel: label,
-        content: '（速传试卷/错题照片，待 Gemini 识别题干与公式）',
+        content: '（速传试卷/错题照片，待 Gemini 批改与识别）',
         file: blob,
         fileName: 'capture.jpg',
         mimeType: 'image/jpeg',
@@ -241,8 +258,8 @@ export function QuickCaptureView() {
       const dataUrl = await readBlobAsDataUrl(file);
       await uploadToCloudOrLocal({
         kind: 'pdf',
-        sourceLabel: `全平台速传 · PDF`,
-        content: `（PDF 文档：${file.name}，待 Gemini 拆题解析）`,
+        sourceLabel: '全平台速传 · PDF',
+        content: `（PDF 文档：${file.name}，待 Gemini 拆题批改）`,
         file,
         fileName: file.name,
         mimeType: 'application/pdf',
@@ -348,14 +365,9 @@ export function QuickCaptureView() {
     });
   };
 
-  const openFullApp = () => {
-    window.location.href = window.location.pathname;
-  };
-
   return (
     <div className="min-h-screen bg-canvas px-4 py-5 sm:py-8">
       <div className="max-w-md mx-auto space-y-4">
-        {/* 极简顶部 */}
         <header className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-11 h-11 rounded-2xl bg-pending-light border-2 border-pending/40 flex items-center justify-center shrink-0">
@@ -366,15 +378,15 @@ export function QuickCaptureView() {
                 拾光速传
               </h1>
               <div className="inline-flex items-center gap-1 text-[11px] font-bold mt-0.5 text-slate-500">
-                {hasCloudConfig ? (
+                {isUnlocked ? (
                   <>
-                    <Cloud className="w-3.5 h-3.5 text-mastered-dark" />
-                    <span className="text-mastered-dark">云端收集箱已连接</span>
+                    <ShieldCheck className="w-3.5 h-3.5 text-mastered-dark" />
+                    <span className="text-mastered-dark">安全云端已解锁</span>
                   </>
                 ) : (
                   <>
-                    <HardDrive className="w-3.5 h-3.5 text-pending-dark" />
-                    <span className="text-pending-dark">本机暂存模式</span>
+                    <Lock className="w-3.5 h-3.5 text-pending-dark" />
+                    <span className="text-pending-dark">口令解锁后直传云端</span>
                   </>
                 )}
               </div>
@@ -383,7 +395,9 @@ export function QuickCaptureView() {
 
           <button
             type="button"
-            onClick={openFullApp}
+            onClick={() => {
+              window.location.href = window.location.pathname;
+            }}
             className="min-h-[38px] px-3 rounded-2xl bg-white border-2 border-card-border text-xs font-black text-slate-600 inline-flex items-center gap-1 hover:border-brand transition cursor-pointer shrink-0"
           >
             <span>完整版</span>
@@ -391,7 +405,37 @@ export function QuickCaptureView() {
           </button>
         </header>
 
-        {/* 状态反馈 */}
+        {/* 未解锁时显示极简口令输入（零 Token 出现在 URL 中） */}
+        {!isUnlocked && (
+          <form
+            onSubmit={(e) => void handleUnlock(e)}
+            className="bg-white rounded-3xl p-3.5 border-2 border-card-border flex gap-2"
+          >
+            <input
+              type="password"
+              autoComplete="current-password"
+              value={passcode}
+              onChange={(e) => setPasscode(e.target.value)}
+              placeholder="输入个人口令解锁云同步..."
+              className="flex-1 min-w-0 min-h-[40px] rounded-xl border-2 border-card-border bg-canvas px-3 text-xs font-bold text-slate-800 focus:outline-none focus:border-brand"
+            />
+            <TactileButton
+              type="submit"
+              variant="success"
+              size="sm"
+              disabled={unlocking}
+              className="shrink-0 min-h-[40px]"
+            >
+              {unlocking ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Unlock className="w-3.5 h-3.5" />
+              )}
+              解锁
+            </TactileButton>
+          </form>
+        )}
+
         {statusMsg && (
           <div
             className={[
@@ -412,13 +456,6 @@ export function QuickCaptureView() {
           </div>
         )}
 
-        {configLoadedFromHash && (
-          <p className="text-[11px] font-bold text-slate-500 text-center">
-            提示：把本页添加到手机桌面或微信浮窗，下次打开直接点按钮即可！
-          </p>
-        )}
-
-        {/* 隐藏文件选择 */}
         <input
           ref={cameraRef}
           type="file"
@@ -454,7 +491,6 @@ export function QuickCaptureView() {
           }}
         />
 
-        {/* 四大跨平台采集按钮 */}
         <section className="grid grid-cols-2 gap-3">
           <button
             type="button"
@@ -512,7 +548,6 @@ export function QuickCaptureView() {
           </button>
         </section>
 
-        {/* 文本 / 灵感输入 */}
         <section className="bg-white rounded-3xl p-4 border-2 border-card-border border-b-4 space-y-3">
           <textarea
             value={text}
@@ -542,7 +577,6 @@ export function QuickCaptureView() {
           </TactileButton>
         </section>
 
-        {/* 本次速传记录 */}
         {logs.length > 0 && (
           <section className="bg-white rounded-3xl p-4 border-2 border-card-border space-y-2">
             <div className="text-xs font-black text-slate-500">本次已投递</div>
@@ -554,7 +588,7 @@ export function QuickCaptureView() {
                 >
                   <span className="truncate">{entry.label}</span>
                   <span className="text-[11px] shrink-0 ml-2 text-slate-400">
-                    {entry.mode === 'cloud' ? '☁️ 已上云' : '📱 本地'} · {entry.time}
+                    {entry.mode === 'cloud' ? '🔒 已上云' : '📱 本地'} · {entry.time}
                   </span>
                 </li>
               ))}
@@ -563,7 +597,7 @@ export function QuickCaptureView() {
         )}
 
         <p className="text-center text-[11px] font-bold text-slate-400 pt-1">
-          兼容 iOS Safari / Android Chrome / 微信浮窗 · 不填表不分类
+          兼容 iOS Safari / Android Chrome / 微信浮窗 · 链接零密钥暴露
         </p>
       </div>
     </div>

@@ -13,6 +13,9 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import {
+  getActiveCloudToken,
+  getWorkerGeminiProxyUrl,
+  hasCloudGeminiProxy,
   testGeminiConnection,
   testOpenAIConnection,
 } from '../../services/aiEngine';
@@ -91,12 +94,19 @@ export function AISettingsModal() {
 
   const handleTestGemini = async () => {
     setGeminiTest({ status: 'loading' });
-    const result = await testGeminiConnection({
-      enabled: geminiEnabled,
-      apiKey: geminiKey,
-      model: geminiModel,
-      baseUrl: geminiBaseUrl,
-    });
+    const proxyUrl = getWorkerGeminiProxyUrl(aiConfig.syncEndpointUrl);
+    const activeToken = getActiveCloudToken(aiConfig);
+    const proxy =
+      proxyUrl && activeToken ? { proxyUrl, token: activeToken } : undefined;
+    const result = await testGeminiConnection(
+      {
+        enabled: geminiEnabled,
+        apiKey: geminiKey,
+        model: geminiModel,
+        baseUrl: geminiBaseUrl,
+      },
+      proxy,
+    );
     setGeminiTest({
       status: result.ok ? 'ok' : 'error',
       message: result.message,
@@ -205,6 +215,11 @@ export function AISettingsModal() {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {hasCloudGeminiProxy(aiConfig) && (
+                <div className="sm:col-span-2 rounded-xl bg-mastered-light border border-mastered/35 px-3 py-2 text-[11px] font-bold text-mastered-dark">
+                  已通过安全口令会话启用云端 Gemini 代理（API Key 仅存于后端加密 Secrets，本机无需重复填写）。
+                </div>
+              )}
               <div className="sm:col-span-2">
                 <label className="block text-[11px] font-extrabold text-slate-600 mb-1">
                   API Key（免费额度充足，推荐拍卷 OCR / LaTeX 公式识别）

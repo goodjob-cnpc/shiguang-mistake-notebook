@@ -19,6 +19,7 @@ import {
 import { useAppStore } from '../../store/useAppStore';
 import {
   ackWeChatEndpoint,
+  getActiveCloudToken,
   hasCloudGeminiProxy,
   organizeInboxBatch,
 } from '../../services/aiEngine';
@@ -104,10 +105,11 @@ export function InboxQueuePanel() {
         aiConfig,
       );
       commitOrganizedResults(result.mistakes, result.reflections, processedIds);
-      if (aiConfig.syncEndpointUrl.trim() && cloudIds.length > 0) {
+      const activeToken = getActiveCloudToken(aiConfig);
+      if (aiConfig.syncEndpointUrl.trim() && activeToken && cloudIds.length > 0) {
         void ackWeChatEndpoint(
           aiConfig.syncEndpointUrl,
-          aiConfig.webhookToken,
+          activeToken,
           cloudIds,
         );
       }

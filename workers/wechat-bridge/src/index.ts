@@ -11,6 +11,14 @@ import {
   replyFeishuMessage,
   type FeishuEventPayload,
 } from './feishu.ts';
+import {
+  getClientIp,
+  getCorsHeaders,
+  isForbiddenBrowserOrigin,
+  signSessionToken,
+  timingSafeEqualStr,
+  verifySessionToken,
+} from './security.ts';
 
 interface KVNamespaceLike {
   get: (key: string) => Promise<string | null>;
@@ -33,6 +41,9 @@ export interface Env {
   FEISHU_VERIFICATION_TOKEN?: string;
   FEISHU_CHAT_ID?: string;
   GEMINI_API_KEY?: string;
+  GEMINI_DAILY_LIMIT?: string;
+  APP_PASSCODE?: string;
+  SESSION_SECRET?: string;
   SYNC_TOKEN?: string;
 }
 
@@ -55,19 +66,16 @@ const MAX_STORED_ITEMS = 100;
 const MAX_SYNCED_IDS = 500;
 const MAX_IMAGE_BYTES = 1_500_000;
 const MAX_ATTACHMENT_BYTES = 4_000_000;
+const LOGIN_MAX_ATTEMPTS = 5;
+const LOGIN_LOCKOUT_MS = 15 * 60 * 1000;
+const DEFAULT_GEMINI_DAILY_LIMIT = 100;
 
-const CORS_HEADERS: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, X-Shiguang-Token',
-};
-
-function jsonResponse(body: unknown, status = 200): Response {
+function jsonResponse(request: Request, body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      ...CORS_HEADERS,
+      ...getCorsHeaders(request),
     },
   });
 }
@@ -77,12 +85,58 @@ function getTodayDateString(): string {
   return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-${String(now.getUTCDate()).padStart(2, '0')}`;
 }
 
-function checkSyncAuth(request: Request, url: URL, env: Env): boolean {
-  const expected = env.SYNC_TOKEN?.trim();
-  if (!expected) return false;
-  const headerToken = request.headers.get('X-Shiguang-Token')?.trim() ?? '';
-  const queryToken = url.searchParams.get('token')?.trim() ?? '';
-  return headerToken === expected || queryToken === expected;
+function extractRequestToken(request: Request): string {
+  const authHeader = request.headers.get('Authorization')?.trim() ?? '';
+  if (authHeader.toLowerCase().startsWith('bearer ')) {
+    return authHeader.slice(7).trim();
+  }
+  return request.headers.get('X-Shiguang-Token')?.trim() ?? '';
+}
+
+function getSessionSecret(env: Env): string {
+  return env.SESSION_SECRET?.trim() || env.SYNC_TOKEN?.trim() || env.APP_PASSCODE?.trim() || '';
+}
+
+async function verifyApiAuth(
+  request: Request,
+  env: Env,
+): Promise<{ ok: boolean; expiresAt?: number }> {
+  const token = extractRequestToken(request);
+  if (!token) return { ok: false };
+
+  // 1. 短期 HMAC-SHA256 签名会话（sgs1.*）
+  const sessionSecret = getSessionSecret(env);
+  if (token.startsWith('sgs1.') && sessionSecret) {
+    const check = await verifySessionToken(token, sessionSecret);
+    if (check.valid) return { ok: true, expiresAt: check.expiresAt };
+    return { ok: false };
+  }
+
+  // 2. 服务端自动化脚本/快捷指令兼容（仅允许请求头传入轮换后的 SYNC_TOKEN，禁止 URL ?token=）
+  const expectedSync = env.SYNC_TOKEN?.trim();
+  if (expectedSync && timingSafeEqualStr(token, expectedSync)) {
+    return { ok: true };
+  }
+  return { ok: false };
+}
+
+interface RateLimitState {
+  count: number;
+  resetAt: number;
+}
+
+async function readRateLimit(env: Env, key: string): Promise<RateLimitState | null> {
+  const raw = await env.INBOX_KV.get(key);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as RateLimitState;
+    if (typeof parsed.count === 'number' && typeof parsed.resetAt === 'number') {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 async function readInbox(env: Env): Promise<StoredInboxItem[]> {
@@ -283,44 +337,122 @@ export default {
   ): Promise<Response> {
     const url = new URL(request.url);
     const pathname = url.pathname.replace(/\/+$/, '') || '/';
+    const resJson = (body: unknown, status = 200) => jsonResponse(request, body, status);
 
     if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: CORS_HEADERS });
+      if (isForbiddenBrowserOrigin(request)) {
+        return resJson({ error: 'Origin not allowed' }, 403);
+      }
+      return new Response(null, { status: 204, headers: getCorsHeaders(request) });
+    }
+
+    // 针对所有 /api/* 路由强制执行严格 Origin 白名单（放行无 Origin 的服务端调用）
+    if (pathname.startsWith('/api/') && isForbiddenBrowserOrigin(request)) {
+      return resJson({ error: 'Origin not allowed' }, 403);
     }
 
     // 1. 健康检查（仅返回布尔状态，不泄露任何密钥）
     if (pathname === '/' || pathname === '/health') {
-      return jsonResponse({
+      return resJson({
         ok: true,
         service: 'shiguang-wechat-bridge',
+        authMode: 'passcode+session',
         feishuMode: 'pull+webhook',
         configured: {
-          corpId: Boolean(env.WECOM_CORP_ID),
-          agentId: Boolean(env.WECOM_AGENT_ID),
-          wecomToken: Boolean(env.WECOM_TOKEN),
-          encodingAesKey: Boolean(env.WECOM_ENCODING_AES_KEY),
-          appSecret: Boolean(env.WECOM_APP_SECRET),
+          passcode: Boolean(env.APP_PASSCODE),
+          sessionSecret: Boolean(env.SESSION_SECRET),
           syncToken: Boolean(env.SYNC_TOKEN),
           feishuAppId: Boolean(env.FEISHU_APP_ID),
           feishuAppSecret: Boolean(env.FEISHU_APP_SECRET),
-          feishuToken: Boolean(env.FEISHU_VERIFICATION_TOKEN),
-          feishuChatId: Boolean(env.FEISHU_CHAT_ID),
           geminiProxy: Boolean(env.GEMINI_API_KEY),
         },
       });
     }
 
-    // 1.3 受保护的 Gemini 多模态代理接口（POST /api/gemini，密钥仅存 Cloudflare Worker Secrets）
-    if (pathname === '/api/gemini' && request.method === 'POST') {
-      if (!checkSyncAuth(request, url, env)) {
-        return jsonResponse({ error: 'Unauthorized' }, 401);
+    // 1.1 口令登录获取 7 天 HMAC 签名会话（POST /api/auth/login，含 IP 防爆破锁定）
+    if (pathname === '/api/auth/login' && request.method === 'POST') {
+      if (!env.APP_PASSCODE?.trim()) {
+        return resJson({ error: '服务端尚未配置访问口令 APP_PASSCODE' }, 400);
       }
-      if (!env.GEMINI_API_KEY?.trim()) {
-        return jsonResponse(
-          { error: 'Worker 尚未配置 GEMINI_API_KEY Secret' },
-          400,
+      const ip = getClientIp(request);
+      const rlKey = `rl_login_${ip}`;
+      const now = Date.now();
+      const existing = await readRateLimit(env, rlKey);
+      if (existing && now < existing.resetAt && existing.count >= LOGIN_MAX_ATTEMPTS) {
+        const retryAfterSec = Math.ceil((existing.resetAt - now) / 1000);
+        return resJson(
+          { error: `输错次数过多，请 ${Math.ceil(retryAfterSec / 60)} 分钟后再试`, retryAfterSec },
+          429,
         );
       }
+
+      let passcode = '';
+      try {
+        const body = (await request.json()) as { passcode?: string };
+        passcode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
+      } catch {
+        return resJson({ error: '请求格式错误' }, 400);
+      }
+
+      if (!passcode || !timingSafeEqualStr(passcode, env.APP_PASSCODE.trim())) {
+        const nextCount = existing && now < existing.resetAt ? existing.count + 1 : 1;
+        const resetAt =
+          existing && now < existing.resetAt ? existing.resetAt : now + LOGIN_LOCKOUT_MS;
+        await env.INBOX_KV.put(rlKey, JSON.stringify({ count: nextCount, resetAt }));
+        return resJson(
+          {
+            error: '口令不正确',
+            remainingAttempts: Math.max(0, LOGIN_MAX_ATTEMPTS - nextCount),
+          },
+          401,
+        );
+      }
+
+      if (existing) {
+        await env.INBOX_KV.put(rlKey, JSON.stringify({ count: 0, resetAt: 0 }));
+      }
+      const { token: sessionToken, expiresAt } = await signSessionToken(getSessionSecret(env));
+      return resJson({ ok: true, sessionToken, expiresAt });
+    }
+
+    // 1.15 验证当前会话是否有效（GET /api/auth/verify）
+    if (pathname === '/api/auth/verify' && request.method === 'GET') {
+      const auth = await verifyApiAuth(request, env);
+      if (!auth.ok) {
+        return resJson({ error: 'Unauthorized' }, 401);
+      }
+      return resJson({ ok: true, expiresAt: auth.expiresAt });
+    }
+
+    // 1.3 受保护的 Gemini 多模态代理接口（POST /api/gemini，密钥仅存 Worker Secrets + 每日防盗刷限流）
+    if (pathname === '/api/gemini' && request.method === 'POST') {
+      const auth = await verifyApiAuth(request, env);
+      if (!auth.ok) {
+        return resJson({ error: 'Unauthorized' }, 401);
+      }
+      if (!env.GEMINI_API_KEY?.trim()) {
+        return resJson({ error: 'Worker 尚未配置 GEMINI_API_KEY Secret' }, 400);
+      }
+
+      const today = getTodayDateString();
+      const quotaKey = `rl_gemini_${today}`;
+      const dailyLimit = Math.max(
+        1,
+        Number(env.GEMINI_DAILY_LIMIT) || DEFAULT_GEMINI_DAILY_LIMIT,
+      );
+      const currentQuota = await readRateLimit(env, quotaKey);
+      const usedCount = currentQuota ? currentQuota.count : 0;
+      if (usedCount >= dailyLimit) {
+        return resJson(
+          { error: `今日云端 AI 额度已达安全上限（${dailyLimit} 次），请明天再试` },
+          429,
+        );
+      }
+      await env.INBOX_KV.put(
+        quotaKey,
+        JSON.stringify({ count: usedCount + 1, resetAt: Date.now() + 24 * 3600 * 1000 }),
+      );
+
       try {
         const reqPayload = (await request.json()) as {
           model?: string;
@@ -338,11 +470,11 @@ export default {
           status: upstreamRes.status,
           headers: {
             'Content-Type': upstreamRes.headers.get('Content-Type') || 'application/json; charset=utf-8',
-            ...CORS_HEADERS,
+            ...getCorsHeaders(request),
           },
         });
       } catch (err) {
-        return jsonResponse(
+        return resJson(
           { error: `Gemini 代理请求失败：${err instanceof Error ? err.message : 'unknown'}` },
           502,
         );
@@ -351,17 +483,18 @@ export default {
 
     // 1.2 飞书主动拉取连通性测试（GET /api/feishu/test）
     if (pathname === '/api/feishu/test' && request.method === 'GET') {
-      if (!checkSyncAuth(request, url, env)) {
-        return jsonResponse({ error: 'Unauthorized' }, 401);
+      const auth = await verifyApiAuth(request, env);
+      if (!auth.ok) {
+        return resJson({ error: 'Unauthorized' }, 401);
       }
       if (!env.FEISHU_APP_ID || !env.FEISHU_APP_SECRET) {
-        return jsonResponse(
+        return resJson(
           { ok: false, chats: [], error: '尚未配置 FEISHU_APP_ID 或 FEISHU_APP_SECRET' },
           400,
         );
       }
       const result = await listFeishuBotChats(env);
-      return jsonResponse(result, result.ok ? 200 : 502);
+      return resJson(result, result.ok ? 200 : 502);
     }
 
     // 1.5 飞书个人免费机器人事件回调（POST /feishu/webhook）
@@ -374,12 +507,12 @@ export default {
           incomingToken &&
           incomingToken !== env.FEISHU_VERIFICATION_TOKEN
         ) {
-          return jsonResponse({ error: 'Invalid verification token' }, 403);
+          return resJson({ error: 'Invalid verification token' }, 403);
         }
 
         // 飞书 URL 校验
         if (payload.type === 'url_verification' && payload.challenge) {
-          return jsonResponse({ challenge: payload.challenge });
+          return resJson({ challenge: payload.challenge });
         }
 
         // 处理接收消息事件
@@ -409,9 +542,9 @@ export default {
           );
         }
 
-        return jsonResponse({ ok: true });
+        return resJson({ ok: true });
       } catch {
-        return jsonResponse({ error: 'Invalid Feishu event payload' }, 400);
+        return resJson({ error: 'Invalid Feishu event payload' }, 400);
       }
     }
 
@@ -484,8 +617,9 @@ export default {
 
     // 4. 网页端拉取收集箱（GET /api/inbox，自动触发飞书收集群主动拉取）
     if (pathname === '/api/inbox' && request.method === 'GET') {
-      if (!checkSyncAuth(request, url, env)) {
-        return jsonResponse({ error: 'Unauthorized' }, 401);
+      const auth = await verifyApiAuth(request, env);
+      if (!auth.ok) {
+        return resJson({ error: 'Unauthorized' }, 401);
       }
       let items = await readInbox(env);
       let feishuSync: {
@@ -528,13 +662,14 @@ export default {
         }
       }
 
-      return jsonResponse({ items, feishuSync });
+      return resJson({ items, feishuSync });
     }
 
     // 5. 外部入口直传（POST /api/inbox，兼容 iOS 快捷指令表单/纯文本/JSON/裸 Base64）
     if (pathname === '/api/inbox' && request.method === 'POST') {
-      if (!checkSyncAuth(request, url, env)) {
-        return jsonResponse({ error: 'Unauthorized' }, 401);
+      const auth = await verifyApiAuth(request, env);
+      if (!auth.ok) {
+        return resJson({ error: 'Unauthorized' }, 401);
       }
       try {
         const today = getTodayDateString();
@@ -561,7 +696,7 @@ export default {
             const maxAllowed = isPdf || isAudio ? MAX_ATTACHMENT_BYTES : MAX_IMAGE_BYTES;
 
             if (buf.byteLength > maxAllowed) {
-              return jsonResponse(
+              return resJson(
                 {
                   error: isPdf || isAudio
                     ? '文件超过 4MB，请压缩后重试或分批上传'
@@ -703,7 +838,7 @@ export default {
         }
 
         if (incoming.length === 0) {
-          return jsonResponse({ error: 'Empty payload: provide content or image' }, 400);
+          return resJson({ error: 'Empty payload: provide content or image' }, 400);
         }
 
         const current = await readInbox(env);
@@ -711,16 +846,17 @@ export default {
         const uniqueNew = incoming.filter((i) => !existingIds.has(i.id));
         const next = [...uniqueNew, ...current];
         await writeInbox(env, next);
-        return jsonResponse({ ok: true, added: uniqueNew.length, total: next.length });
+        return resJson({ ok: true, added: uniqueNew.length, total: next.length });
       } catch {
-        return jsonResponse({ error: 'Invalid request payload' }, 400);
+        return resJson({ error: 'Invalid request payload' }, 400);
       }
     }
 
     // 6. 网页归档后清理已处理条目（POST /api/inbox/ack）
     if (pathname === '/api/inbox/ack' && request.method === 'POST') {
-      if (!checkSyncAuth(request, url, env)) {
-        return jsonResponse({ error: 'Unauthorized' }, 401);
+      const auth = await verifyApiAuth(request, env);
+      if (!auth.ok) {
+        return resJson({ error: 'Unauthorized' }, 401);
       }
       try {
         const payload = (await request.json()) as { ids?: string[] };
@@ -728,16 +864,16 @@ export default {
         const current = await readInbox(env);
         const remaining = current.filter((item) => !ackSet.has(item.id));
         await writeInbox(env, remaining);
-        return jsonResponse({
+        return resJson({
           ok: true,
           removed: current.length - remaining.length,
           remaining: remaining.length,
         });
       } catch {
-        return jsonResponse({ error: 'Invalid JSON payload' }, 400);
+        return resJson({ error: 'Invalid JSON payload' }, 400);
       }
     }
 
-    return jsonResponse({ error: 'Not Found' }, 404);
+    return resJson({ error: 'Not Found' }, 404);
   },
 };

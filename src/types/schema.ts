@@ -257,6 +257,8 @@ export interface AIConfig {
   openai: OpenAIEngineConfig;
   enableLocalFallback: boolean;
   webhookToken: string;
+  cloudSessionToken?: string;
+  cloudSessionExpiresAt?: number;
   syncEndpointUrl: string;
   autoPullWeChat: boolean;
   autoOrganize?: boolean;
