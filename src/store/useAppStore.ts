@@ -209,7 +209,14 @@ export const useAppStore = create<AppState>()(
       toasts: [],
 
       setActiveTab: (tab) => {
-        set({ activeTab: tab, isMobileDrawerOpen: false });
+        set((state) => ({
+          activeTab: tab,
+          isMobileDrawerOpen: false,
+          selectedTimelineGrade:
+            tab === 'growth'
+              ? state.userProfile.currentGrade
+              : state.selectedTimelineGrade,
+        }));
       },
 
       setSelectedTimelineGrade: (grade) => {
@@ -736,6 +743,7 @@ export const useAppStore = create<AppState>()(
       }),
       onRehydrateStorage: () => (state) => {
         if (!state) return;
+        state.setSelectedTimelineGrade(state.userProfile.currentGrade);
         const legacyToken = state.aiConfig.webhookToken?.trim() ?? '';
         const patch: Partial<AIConfig> = {};
         if (!state.aiConfig.syncEndpointUrl?.trim()) {

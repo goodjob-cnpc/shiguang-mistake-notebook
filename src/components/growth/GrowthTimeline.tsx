@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { Flag, Swords, Sparkles, MessageSquareQuote, ArrowRight } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { TIMELINE_STAGES } from '../../data/seed';
@@ -15,10 +16,14 @@ export function GrowthTimeline() {
     ALL_GRADES.find((g) => g.grade === userProfile.currentGrade)?.order ?? 5;
   const isLowerPrimary = currentOrder <= 2;
 
+  useEffect(() => {
+    setSelectedTimelineGrade(userProfile.currentGrade);
+  }, [setSelectedTimelineGrade, userProfile.currentGrade]);
+
   const activeStage =
     TIMELINE_STAGES.find((t) => t.grade === selectedTimelineGrade) ??
     TIMELINE_STAGES.find((t) => t.grade === userProfile.currentGrade) ??
-    TIMELINE_STAGES[2];
+    TIMELINE_STAGES[0];
 
   const activeOrder =
     ALL_GRADES.find((g) => g.grade === activeStage.grade)?.order ?? 5;
