@@ -19,6 +19,7 @@ import {
   hasValidCloudSession,
   loginWithPasscode,
   pullCloudInboxWithMeta,
+  resolveSyncEndpointUrl,
   type RawExternalInboxItem,
 } from '../../services/aiEngine';
 import { TactileButton } from '../ui/TactileButton';
@@ -68,11 +69,13 @@ export function WeChatAgentBridgeCard() {
     }
     setUnlocking(true);
     try {
+      const resolvedUrl = resolveSyncEndpointUrl(aiConfig.syncEndpointUrl);
       const { sessionToken, expiresAt } = await loginWithPasscode(
-        aiConfig.syncEndpointUrl,
+        resolvedUrl,
         passcode,
       );
       updateAIConfig({
+        syncEndpointUrl: resolvedUrl,
         cloudSessionToken: sessionToken,
         cloudSessionExpiresAt: expiresAt,
         webhookToken: '',
@@ -84,7 +87,7 @@ export function WeChatAgentBridgeCard() {
 
       // 解锁后顺手触发一次即时同步
       const { items: pulled, feishuSync } = await pullCloudInboxWithMeta(
-        aiConfig.syncEndpointUrl,
+        resolvedUrl,
         sessionToken,
       );
       const added = addInboxItems(pulled);
@@ -112,7 +115,7 @@ export function WeChatAgentBridgeCard() {
     setSyncing(true);
     try {
       const { items: pulled, feishuSync } = await pullCloudInboxWithMeta(
-        aiConfig.syncEndpointUrl,
+        resolveSyncEndpointUrl(aiConfig.syncEndpointUrl),
         activeToken,
       );
       const added = addInboxItems(pulled);

@@ -7,6 +7,7 @@ import {
   SEED_MISTAKES,
   SEED_REFLECTIONS,
 } from '../data/seed';
+import { DEFAULT_SYNC_ENDPOINT_URL } from '../services/aiEngine';
 import {
   getStageByGrade,
   type AIConfig,
@@ -80,7 +81,7 @@ export const DEFAULT_AI_CONFIG: AIConfig = {
   webhookToken: '',
   cloudSessionToken: '',
   cloudSessionExpiresAt: 0,
-  syncEndpointUrl: 'https://shiguang-wechat-bridge.wechat-bridge.workers.dev/api/inbox',
+  syncEndpointUrl: DEFAULT_SYNC_ENDPOINT_URL,
   autoPullWeChat: true,
   autoOrganize: true,
 };
@@ -727,21 +728,26 @@ export const useAppStore = create<AppState>()(
       onRehydrateStorage: () => (state) => {
         if (!state) return;
         const legacyToken = state.aiConfig.webhookToken?.trim() ?? '';
+        const patch: Partial<AIConfig> = {};
+        if (!state.aiConfig.syncEndpointUrl?.trim()) {
+          patch.syncEndpointUrl = DEFAULT_SYNC_ENDPOINT_URL;
+        }
         if (
           legacyToken === 'sg_demo_wechat_sync' ||
           legacyToken.startsWith('sg_yRry')
         ) {
-          state.updateAIConfig({ webhookToken: '' });
+          patch.webhookToken = '';
         }
         if (
           state.aiConfig.cloudSessionToken &&
           state.aiConfig.cloudSessionExpiresAt &&
           state.aiConfig.cloudSessionExpiresAt <= Date.now()
         ) {
-          state.updateAIConfig({
-            cloudSessionToken: '',
-            cloudSessionExpiresAt: 0,
-          });
+          patch.cloudSessionToken = '';
+          patch.cloudSessionExpiresAt = 0;
+        }
+        if (Object.keys(patch).length > 0) {
+          state.updateAIConfig(patch);
         }
       },
       partialize: (state) => ({

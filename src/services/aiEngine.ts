@@ -437,9 +437,15 @@ function extractGeminiText(data: {
 
 export type OrganizeResult = OrganizeReport;
 
+export const DEFAULT_SYNC_ENDPOINT_URL =
+  'https://shiguang-wechat-bridge.wechat-bridge.workers.dev/api/inbox';
+
+export function resolveSyncEndpointUrl(url?: string): string {
+  return url?.trim() || DEFAULT_SYNC_ENDPOINT_URL;
+}
+
 export function getWorkerGeminiProxyUrl(syncEndpointUrl: string): string | null {
-  const cleaned = syncEndpointUrl.trim();
-  if (!cleaned) return null;
+  const cleaned = resolveSyncEndpointUrl(syncEndpointUrl);
   try {
     const parsed = new URL(cleaned);
     return `${parsed.origin}/api/gemini`;
@@ -463,7 +469,7 @@ export function getActiveCloudToken(aiConfig: AIConfig): string {
 
 export function hasValidCloudSession(aiConfig: AIConfig): boolean {
   return Boolean(
-    aiConfig.syncEndpointUrl.trim() && getActiveCloudToken(aiConfig),
+    resolveSyncEndpointUrl(aiConfig.syncEndpointUrl) && getActiveCloudToken(aiConfig),
   );
 }
 
@@ -479,10 +485,7 @@ export async function loginWithPasscode(
   syncEndpointUrl: string,
   passcode: string,
 ): Promise<{ sessionToken: string; expiresAt: number }> {
-  const cleanUrl = syncEndpointUrl.trim();
-  if (!cleanUrl) {
-    throw new Error('缺少云端同步地址配置');
-  }
+  const cleanUrl = resolveSyncEndpointUrl(syncEndpointUrl);
   let loginUrl = '';
   try {
     loginUrl = `${new URL(cleanUrl).origin}/api/auth/login`;
@@ -1149,10 +1152,7 @@ export async function pullCloudInboxWithMeta(
   endpointUrl: string,
   webhookToken: string,
 ): Promise<PullCloudInboxResult> {
-  const cleanUrl = endpointUrl.trim();
-  if (!cleanUrl) {
-    throw new Error('请先填写云端收集箱同步地址（Sync Endpoint URL）');
-  }
+  const cleanUrl = resolveSyncEndpointUrl(endpointUrl);
 
   const res = await fetch(cleanUrl, {
     method: 'GET',
@@ -1240,7 +1240,7 @@ export async function ackWeChatEndpoint(
   webhookToken: string,
   ids: string[],
 ): Promise<void> {
-  const cleanUrl = endpointUrl.trim().replace(/\/+$/, '');
+  const cleanUrl = resolveSyncEndpointUrl(endpointUrl).replace(/\/+$/, '');
   if (!cleanUrl || ids.length === 0) return;
 
   try {

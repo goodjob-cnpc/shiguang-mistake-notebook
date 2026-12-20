@@ -20,6 +20,7 @@ import {
   getActiveCloudToken,
   hasValidCloudSession,
   loginWithPasscode,
+  resolveSyncEndpointUrl,
 } from '../services/aiEngine';
 import { XiaoSiFox } from '../components/mascot/XiaoSiFox';
 import { TactileButton } from '../components/ui/TactileButton';
@@ -109,11 +110,13 @@ export function QuickCaptureView() {
     setUnlocking(true);
     setStatusMsg(null);
     try {
+      const resolvedUrl = resolveSyncEndpointUrl(aiConfig.syncEndpointUrl);
       const { sessionToken, expiresAt } = await loginWithPasscode(
-        aiConfig.syncEndpointUrl,
+        resolvedUrl,
         passcode,
       );
       updateAIConfig({
+        syncEndpointUrl: resolvedUrl,
         cloudSessionToken: sessionToken,
         cloudSessionExpiresAt: expiresAt,
         webhookToken: '',
@@ -148,7 +151,7 @@ export function QuickCaptureView() {
     const noteText = text.trim() || params.content;
 
     try {
-      const endpoint = aiConfig.syncEndpointUrl.trim();
+      const endpoint = resolveSyncEndpointUrl(aiConfig.syncEndpointUrl);
       const activeToken = getActiveCloudToken(aiConfig);
       if (endpoint && activeToken) {
         const form = new FormData();
