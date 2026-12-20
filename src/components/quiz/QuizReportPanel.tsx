@@ -16,6 +16,9 @@ import { XiaoSiFox } from '../mascot/XiaoSiFox';
 interface QuizReportPanelProps {
   report: QuizGradeReport;
   wrongsImported: boolean;
+  clearedOriginalCount?: number;
+  retryLabel?: string;
+  secondaryActionLabel?: string;
   onImportWrongs: () => void;
   onRetry: () => void;
   onGoToMap: () => void;
@@ -25,6 +28,9 @@ interface QuizReportPanelProps {
 export function QuizReportPanel({
   report,
   wrongsImported,
+  clearedOriginalCount = 0,
+  retryLabel = '再来一局',
+  secondaryActionLabel = '去周末 A4 打印卷',
   onImportWrongs,
   onRetry,
   onGoToMap,
@@ -58,6 +64,14 @@ export function QuizReportPanel({
                 </span>
                 · 自动点亮 <strong>{report.masteredNodeIds.length}</strong> 个知识点
               </p>
+              {clearedOriginalCount > 0 && (
+                <div className="pt-0.5">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-mastered-light border border-mastered/30 text-mastered-dark text-xs font-black">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    已自动核销 {clearedOriginalCount} 道原错题
+                  </span>
+                </div>
+              )}
             </div>
           </div>
 
@@ -83,7 +97,7 @@ export function QuizReportPanel({
               onClick={onRetry}
             >
               <RefreshCw className="w-4 h-4" />
-              再来一局
+              {retryLabel}
             </TactileButton>
           </div>
         </div>
@@ -112,7 +126,7 @@ export function QuizReportPanel({
           </TactileButton>
           <TactileButton variant="surface" size="sm" onClick={onGoToPrint}>
             <Printer className="w-4 h-4 text-brand-dark" />
-            去周末 A4 打印卷
+            {secondaryActionLabel}
           </TactileButton>
         </div>
       </section>
