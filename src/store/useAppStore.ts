@@ -741,6 +741,13 @@ export const useAppStore = create<AppState>()(
         if (!state.aiConfig.syncEndpointUrl?.trim()) {
           patch.syncEndpointUrl = DEFAULT_SYNC_ENDPOINT_URL;
         }
+        const curModel = state.aiConfig.gemini?.model?.trim() ?? '';
+        if (!curModel || /^gemini-(1\.5|2\.0|2\.5)-flash/i.test(curModel)) {
+          patch.gemini = {
+            ...state.aiConfig.gemini,
+            model: 'gemini-3.5-flash-lite',
+          };
+        }
         if (
           legacyToken === 'sg_demo_wechat_sync' ||
           legacyToken.startsWith('sg_yRry')
@@ -758,10 +765,13 @@ export const useAppStore = create<AppState>()(
         if (Object.keys(patch).length > 0) {
           state.updateAIConfig(patch);
         }
-        // 自动清除旧版内置示例错题（仅当全部错题均为内置示例 ID 时触发，绝不误删用户真实数据）
+        // 自动清除旧版内置示例错题，或此前因旧模型 404 降级生成的飞书离线占位错题（绝不误删真实 AI 错题）
         if (
           state.mistakes.length > 0 &&
-          state.mistakes.every((m) => SEED_MISTAKE_ID_SET.has(m.id))
+          (state.mistakes.every((m) => SEED_MISTAKE_ID_SET.has(m.id)) ||
+            state.mistakes.every(
+              (m) => m.id.startsWith('m_loc_') && m.source.includes('飞书收集群'),
+            ))
         ) {
           state.clearBusinessData();
         }

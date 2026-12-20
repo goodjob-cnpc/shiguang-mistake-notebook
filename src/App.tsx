@@ -151,7 +151,10 @@ export function App() {
               userProfile: latestState.userProfile,
               knowledgeNodes: latestState.knowledgeNodes,
             },
-            latestState.aiConfig,
+            {
+              ...latestState.aiConfig,
+              enableLocalFallback: false,
+            },
           );
 
           const afterState = useAppStore.getState();

@@ -458,7 +458,11 @@ export default {
           model?: string;
           body?: unknown;
         };
-        const model = (reqPayload.model || 'gemini-3.5-flash-lite').trim();
+        const rawModel = (reqPayload.model || 'gemini-3.5-flash-lite').trim();
+        const model =
+          /^gemini-(1\.5|2\.0|2\.5)-flash/i.test(rawModel) || !rawModel
+            ? 'gemini-3.5-flash-lite'
+            : rawModel;
         const upstreamUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY.trim())}`;
         const upstreamRes = await fetch(upstreamUrl, {
           method: 'POST',

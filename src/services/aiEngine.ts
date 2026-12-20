@@ -529,6 +529,16 @@ export function hasRealAIEngine(aiConfig: AIConfig): boolean {
   return geminiLocal || geminiProxy || openaiLocal;
 }
 
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+
+export function normalizeGeminiModel(raw?: string): string {
+  const cleaned = raw?.trim() ?? '';
+  if (!cleaned || /^gemini-(1\.5|2\.0|2\.5)-flash/i.test(cleaned)) {
+    return DEFAULT_GEMINI_MODEL;
+  }
+  return cleaned;
+}
+
 async function callGeminiRaw(
   requestBody: Record<string, unknown>,
   cfg: GeminiEngineConfig,
@@ -536,7 +546,7 @@ async function callGeminiRaw(
 ): Promise<{
   candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
 }> {
-  const model = cfg.model.trim() || 'gemini-3.5-flash-lite';
+  const model = normalizeGeminiModel(cfg.model);
   let res: Response;
 
   if (cfg.apiKey.trim()) {
@@ -767,7 +777,9 @@ function runLocalFallbackOrganize(
     const text = item.content.trim();
     const isPhysics = /物理|电路|串联|并联|折射|反射|密度|压强|声音/.test(text);
     const isChemistry = /化学|氧气|氮气|元素|化合价|生锈|燃烧|摩尔/.test(text);
-    const isEnglish = /PET|KET|英语|阅读|单词|介词|完形|[A-Za-z]{6,}/.test(text);
+    const isEnglish = /PET|KET|英语|阅读|单词|介词|完形|[A-Za-z]{6,}/.test(
+      text.replace(/\b(?:Gemini|OpenAI|PDF)\b/gi, ''),
+    );
     const isMath = /长方体|鱼缸|面积|分数|方程|几何|行程|抽屉|整除|不等式|集合|\$|[0-9]+.*[dm米棵天]/.test(text);
     const looksLikeReflection =
       item.kind === 'voice' ||
@@ -1011,7 +1023,7 @@ export async function organizeInboxBatch(
       );
       return {
         engineUsed: 'gemini',
-        modelName: `${aiConfig.gemini.model || 'gemini-3.5-flash-lite'}${useProxyLabel ? '（云端代理）' : ''}`,
+        modelName: `${normalizeGeminiModel(aiConfig.gemini.model)}${useProxyLabel ? '（云端代理）' : ''}`,
         ...result,
       };
     } catch (err) {
@@ -1066,7 +1078,7 @@ export async function testGeminiConnection(
   if (!cfg.apiKey.trim() && !proxy) {
     return { ok: false, message: '请先填写 Google AI Studio API Key（或配置 Worker 云端代理）' };
   }
-  const model = cfg.model.trim() || 'gemini-3.5-flash-lite';
+  const model = normalizeGeminiModel(cfg.model);
   try {
     await callGeminiRaw(
       { contents: [{ role: 'user', parts: [{ text: 'Reply OK' }] }] },
