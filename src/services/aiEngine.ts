@@ -763,3 +763,28 @@ export async function pullFromWeChatEndpoint(
       createdAt: entry.createdAt || today,
     }));
 }
+
+/**
+ * 批量整理入库成功后，通知云端收集箱清理已处理条目，避免重复拉取
+ */
+export async function ackWeChatEndpoint(
+  endpointUrl: string,
+  webhookToken: string,
+  ids: string[],
+): Promise<void> {
+  const cleanUrl = endpointUrl.trim().replace(/\/+$/, '');
+  if (!cleanUrl || ids.length === 0) return;
+
+  try {
+    await fetch(`${cleanUrl}/ack`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(webhookToken.trim() ? { 'X-Shiguang-Token': webhookToken.trim() } : {}),
+      },
+      body: JSON.stringify({ ids }),
+    });
+  } catch {
+    // 云端清理失败不影响本地已归档结果
+  }
+}

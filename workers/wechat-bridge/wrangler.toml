@@ -1,0 +1,9 @@
+name = "shiguang-wechat-bridge"
+main = "src/index.ts"
+compatibility_date = "2025-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+# 在 Cloudflare 创建 KV 后填入真实 id（勿提交任何敏感 Secret）
+[[kv_namespaces]]
+binding = "INBOX_KV"
+id = "82af129f4a684142882c86412d62c033"

@@ -11,7 +11,11 @@ import {
   Mic,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
-import { organizeInboxBatch, type OrganizeResult } from '../../services/aiEngine';
+import {
+  ackWeChatEndpoint,
+  organizeInboxBatch,
+  type OrganizeResult,
+} from '../../services/aiEngine';
 import type { InboxItem } from '../../types/schema';
 import { XiaoSiFox } from '../mascot/XiaoSiFox';
 import { TactileButton } from '../ui/TactileButton';
@@ -58,12 +62,22 @@ export function InboxQueuePanel() {
     setOrganizing(true);
     try {
       const processedIds = inboxItems.map((i) => i.id);
+      const wechatIds = inboxItems
+        .filter((i) => i.sourceChannel === 'wechat_agent')
+        .map((i) => i.id);
       const result = await organizeInboxBatch(
         inboxItems,
         { userProfile, knowledgeNodes },
         aiConfig,
       );
       commitOrganizedResults(result.mistakes, result.reflections, processedIds);
+      if (aiConfig.syncEndpointUrl.trim() && wechatIds.length > 0) {
+        void ackWeChatEndpoint(
+          aiConfig.syncEndpointUrl,
+          aiConfig.webhookToken,
+          wechatIds,
+        );
+      }
       setLastReport(result);
       pushToast(
         `整理完成！新增 ${result.mistakes.length} 道错题、${result.reflections.length} 条杂说（+${processedIds.length * 5} 智慧星）`,
