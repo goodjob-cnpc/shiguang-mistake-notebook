@@ -325,3 +325,210 @@ test('Worker /api/inbox handles PDF and audio multipart uploads and /feishu/webh
   assert.equal(feishuItem.sourceChannel, 'feishu_bot');
   assert.equal(feishuItem.content, '今天英语 PET 阅读错在同义替换');
 });
+
+test('Worker Feishu Pull Mode syncs text/image/pdf/audio/post, deduplicates across ACK, and exposes /api/feishu/test', async () => {
+  const store = new Map();
+  const env = {
+    INBOX_KV: {
+      get: async (k) => store.get(k) ?? null,
+      put: async (k, v) => {
+        store.set(k, v);
+      },
+    },
+    SYNC_TOKEN: 'sg_test_token',
+    FEISHU_APP_ID: 'cli_test_app',
+    FEISHU_APP_SECRET: 'secret_test_value',
+  };
+  const ctx = { waitUntil: () => {} };
+  const authHeaders = { 'X-Shiguang-Token': 'sg_test_token' };
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const reqUrl = String(input);
+    if (reqUrl.includes('/auth/v3/tenant_access_token/internal')) {
+      return new Response(
+        JSON.stringify({ code: 0, tenant_access_token: 'tok_mock_123' }),
+        { headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (reqUrl.includes('/im/v1/chats?')) {
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          data: {
+            items: [{ chat_id: 'oc_study_group', name: '拾光错题收集箱' }],
+          },
+        }),
+        { headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (reqUrl.includes('/im/v1/messages?')) {
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          data: {
+            items: [
+              {
+                message_id: 'om_app_skip',
+                msg_type: 'text',
+                sender: { sender_type: 'app' },
+                body: { content: JSON.stringify({ text: '机器人自己发的回执' }) },
+              },
+              {
+                message_id: 'om_pull_text',
+                msg_type: 'text',
+                sender: { sender_type: 'user' },
+                body: { content: JSON.stringify({ text: '@_user_1 行程问题没画线段图' }) },
+              },
+              {
+                message_id: 'om_pull_img',
+                msg_type: 'image',
+                sender: { sender_type: 'user' },
+                body: { content: JSON.stringify({ image_key: 'img_v3_1' }) },
+              },
+              {
+                message_id: 'om_pull_pdf',
+                msg_type: 'file',
+                sender: { sender_type: 'user' },
+                body: {
+                  content: JSON.stringify({
+                    file_key: 'file_pdf_1',
+                    file_name: 'unit5.pdf',
+                  }),
+                },
+              },
+              {
+                message_id: 'om_pull_audio',
+                msg_type: 'audio',
+                sender: { sender_type: 'user' },
+                body: { content: JSON.stringify({ file_key: 'file_aud_1' }) },
+              },
+              {
+                message_id: 'om_pull_post',
+                msg_type: 'post',
+                sender: { sender_type: 'user' },
+                body: {
+                  content: JSON.stringify({
+                    zh_cn: {
+                      title: '物理错题',
+                      content: [
+                        [{ tag: 'text', text: '并联电路各支路互不影响' }],
+                        [{ tag: 'img', image_key: 'img_v3_post' }],
+                      ],
+                    },
+                  }),
+                },
+              },
+            ],
+          },
+        }),
+        { headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (reqUrl.includes('/resources/img_v3_1?type=image')) {
+      return new Response(Buffer.from('fake-img-1'), {
+        headers: { 'Content-Type': 'image/jpeg' },
+      });
+    }
+    if (reqUrl.includes('/resources/img_v3_post?type=image')) {
+      return new Response(Buffer.from('fake-img-post'), {
+        headers: { 'Content-Type': 'image/png' },
+      });
+    }
+    if (reqUrl.includes('/resources/file_pdf_1?type=file')) {
+      return new Response(Buffer.from('%PDF-1.4 mock'), {
+        headers: { 'Content-Type': 'application/octet-stream' },
+      });
+    }
+    if (reqUrl.includes('/resources/file_aud_1?type=file')) {
+      return new Response(Buffer.from('fake-opus'), {
+        headers: { 'Content-Type': 'audio/ogg' },
+      });
+    }
+    throw new Error(`Unexpected fetch URL in test: ${reqUrl}`);
+  };
+
+  try {
+    // 0. /api/feishu/test
+    let res = await worker.fetch(
+      new Request('https://example.com/api/feishu/test', { headers: authHeaders }),
+      env,
+      ctx,
+    );
+    assert.equal(res.status, 200);
+    const testJson = await res.json();
+    assert.equal(testJson.ok, true);
+    assert.equal(testJson.chats.length, 1);
+    assert.equal(testJson.chats[0].chat_id, 'oc_study_group');
+
+    // 1. First GET /api/inbox pulls all 5 user messages (skips app message)
+    res = await worker.fetch(
+      new Request('https://example.com/api/inbox', { headers: authHeaders }),
+      env,
+      ctx,
+    );
+    assert.equal(res.status, 200);
+    const first = await res.json();
+    assert.equal(first.feishuSync.enabled, true);
+    assert.equal(first.feishuSync.chatsCount, 1);
+    assert.equal(first.feishuSync.pulledCount, 5);
+    assert.equal(first.items.length, 5);
+    assert.equal(first.items.some((i) => i.id === 'fs_om_app_skip'), false);
+
+    const textItem = first.items.find((i) => i.id === 'fs_om_pull_text');
+    assert.equal(textItem.content, '行程问题没画线段图');
+
+    const imgItem = first.items.find((i) => i.id === 'fs_om_pull_img');
+    assert.equal(imgItem.kind, 'photo');
+    assert.equal(imgItem.imageDataUrl.startsWith('data:image/jpeg;base64,'), true);
+
+    const pdfItem = first.items.find((i) => i.id === 'fs_om_pull_pdf');
+    assert.equal(pdfItem.kind, 'pdf');
+    assert.equal(pdfItem.attachmentName, 'unit5.pdf');
+    assert.equal(pdfItem.attachmentDataUrl.startsWith('data:application/pdf;base64,'), true);
+
+    const audioItem = first.items.find((i) => i.id === 'fs_om_pull_audio');
+    assert.equal(audioItem.kind, 'audio');
+    assert.equal(audioItem.attachmentDataUrl.startsWith('data:audio/ogg;base64,'), true);
+
+    const postItem = first.items.find((i) => i.id === 'fs_om_pull_post');
+    assert.equal(postItem.kind, 'photo');
+    assert.equal(postItem.content.includes('物理错题'), true);
+    assert.equal(postItem.content.includes('并联电路各支路互不影响'), true);
+    assert.equal(postItem.imageDataUrl.startsWith('data:image/png;base64,'), true);
+
+    // 2. Second GET /api/inbox does not duplicate
+    res = await worker.fetch(
+      new Request('https://example.com/api/inbox', { headers: authHeaders }),
+      env,
+      ctx,
+    );
+    const second = await res.json();
+    assert.equal(second.feishuSync.pulledCount, 0);
+    assert.equal(second.items.length, 5);
+
+    // 3. ACK removes all 5; third GET stays empty thanks to feishu_synced_ids
+    res = await worker.fetch(
+      new Request('https://example.com/api/inbox/ack', {
+        method: 'POST',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: first.items.map((i) => i.id) }),
+      }),
+      env,
+      ctx,
+    );
+    const ack = await res.json();
+    assert.equal(ack.removed, 5);
+
+    res = await worker.fetch(
+      new Request('https://example.com/api/inbox', { headers: authHeaders }),
+      env,
+      ctx,
+    );
+    const third = await res.json();
+    assert.equal(third.feishuSync.pulledCount, 0);
+    assert.equal(third.items.length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

@@ -766,14 +766,26 @@ export interface RawExternalInboxItem {
   createdAt?: string;
 }
 
+export interface FeishuSyncMeta {
+  enabled: boolean;
+  chatsCount: number;
+  pulledCount: number;
+  error?: string;
+}
+
+export interface PullCloudInboxResult {
+  items: InboxItem[];
+  feishuSync?: FeishuSyncMeta;
+}
+
 /**
- * 从云端收集箱（全平台速传 / 飞书机器人 / 微信智能体）拉取新资料
- * 兼容返回格式：InboxItem[] 或 { items: InboxItem[] }
+ * 从云端收集箱（飞书收集群主动拉取 / 全平台速传 / 微信智能体）拉取新资料并附带飞书同步状态
+ * 兼容返回格式：InboxItem[] 或 { items: InboxItem[], feishuSync?: FeishuSyncMeta }
  */
-export async function pullFromWeChatEndpoint(
+export async function pullCloudInboxWithMeta(
   endpointUrl: string,
   webhookToken: string,
-): Promise<InboxItem[]> {
+): Promise<PullCloudInboxResult> {
   const cleanUrl = endpointUrl.trim();
   if (!cleanUrl) {
     throw new Error('请先填写云端收集箱同步地址（Sync Endpoint URL）');
@@ -791,11 +803,14 @@ export async function pullFromWeChatEndpoint(
     throw new Error(`同步接口返回 HTTP ${res.status}`);
   }
 
-  const data = (await res.json()) as RawExternalInboxItem[] | { items?: RawExternalInboxItem[] };
+  const data = (await res.json()) as
+    | RawExternalInboxItem[]
+    | { items?: RawExternalInboxItem[]; feishuSync?: FeishuSyncMeta };
   const list = Array.isArray(data) ? data : (data.items ?? []);
+  const feishuSync = Array.isArray(data) ? undefined : data.feishuSync;
   const today = getTodayDate();
 
-  return list
+  const items: InboxItem[] = list
     .filter((entry) =>
       Boolean(entry.content?.trim() || entry.imageDataUrl || entry.attachmentDataUrl),
     )
@@ -825,7 +840,7 @@ export async function pullFromWeChatEndpoint(
         sourceLabel:
           entry.sourceLabel?.trim() ||
           (channel === 'feishu_bot'
-            ? '飞书小思狐'
+            ? '飞书收集群'
             : channel === 'quick_capture'
               ? '全平台速传'
               : '云端收集箱'),
@@ -837,6 +852,16 @@ export async function pullFromWeChatEndpoint(
         createdAt: entry.createdAt || today,
       };
     });
+
+  return { items, feishuSync };
+}
+
+export async function pullFromWeChatEndpoint(
+  endpointUrl: string,
+  webhookToken: string,
+): Promise<InboxItem[]> {
+  const { items } = await pullCloudInboxWithMeta(endpointUrl, webhookToken);
+  return items;
 }
 
 /**

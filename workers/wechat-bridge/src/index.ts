@@ -5,7 +5,9 @@ import {
   verifyWeComSignature,
 } from './crypto.ts';
 import {
+  listFeishuBotChats,
   parseFeishuMessageEvent,
+  pullFeishuGroupMessages,
   replyFeishuMessage,
   type FeishuEventPayload,
 } from './feishu.ts';
@@ -29,6 +31,7 @@ export interface Env {
   FEISHU_APP_ID?: string;
   FEISHU_APP_SECRET?: string;
   FEISHU_VERIFICATION_TOKEN?: string;
+  FEISHU_CHAT_ID?: string;
   SYNC_TOKEN?: string;
 }
 
@@ -46,7 +49,9 @@ interface StoredInboxItem {
 }
 
 const KV_KEY_INBOX = 'inbox_items';
+const KV_KEY_FEISHU_SYNCED = 'feishu_synced_ids';
 const MAX_STORED_ITEMS = 100;
+const MAX_SYNCED_IDS = 500;
 const MAX_IMAGE_BYTES = 1_500_000;
 const MAX_ATTACHMENT_BYTES = 4_000_000;
 
@@ -93,6 +98,31 @@ async function readInbox(env: Env): Promise<StoredInboxItem[]> {
 async function writeInbox(env: Env, items: StoredInboxItem[]): Promise<void> {
   const trimmed = items.slice(0, MAX_STORED_ITEMS);
   await env.INBOX_KV.put(KV_KEY_INBOX, JSON.stringify(trimmed));
+}
+
+async function readSyncedFeishuIds(env: Env): Promise<string[]> {
+  const raw = await env.INBOX_KV.get(KV_KEY_FEISHU_SYNCED);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeSyncedFeishuIds(env: Env, ids: string[]): Promise<void> {
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const id of ids) {
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    unique.push(id);
+    if (unique.length >= MAX_SYNCED_IDS) break;
+  }
+  await env.INBOX_KV.put(KV_KEY_FEISHU_SYNCED, JSON.stringify(unique));
 }
 
 async function arrayBufferToDataUrl(buf: ArrayBuffer, contentType: string): Promise<string> {
@@ -262,6 +292,7 @@ export default {
       return jsonResponse({
         ok: true,
         service: 'shiguang-wechat-bridge',
+        feishuMode: 'pull+webhook',
         configured: {
           corpId: Boolean(env.WECOM_CORP_ID),
           agentId: Boolean(env.WECOM_AGENT_ID),
@@ -272,8 +303,24 @@ export default {
           feishuAppId: Boolean(env.FEISHU_APP_ID),
           feishuAppSecret: Boolean(env.FEISHU_APP_SECRET),
           feishuToken: Boolean(env.FEISHU_VERIFICATION_TOKEN),
+          feishuChatId: Boolean(env.FEISHU_CHAT_ID),
         },
       });
+    }
+
+    // 1.2 飞书主动拉取连通性测试（GET /api/feishu/test）
+    if (pathname === '/api/feishu/test' && request.method === 'GET') {
+      if (!checkSyncAuth(request, url, env)) {
+        return jsonResponse({ error: 'Unauthorized' }, 401);
+      }
+      if (!env.FEISHU_APP_ID || !env.FEISHU_APP_SECRET) {
+        return jsonResponse(
+          { ok: false, chats: [], error: '尚未配置 FEISHU_APP_ID 或 FEISHU_APP_SECRET' },
+          400,
+        );
+      }
+      const result = await listFeishuBotChats(env);
+      return jsonResponse(result, result.ok ? 200 : 502);
     }
 
     // 1.5 飞书个人免费机器人事件回调（POST /feishu/webhook）
@@ -308,6 +355,10 @@ export default {
               if (current.some((x) => x.id === item.id)) return;
               const updated = [item, ...current];
               await writeInbox(env, updated);
+              if (messageId) {
+                const syncedIds = await readSyncedFeishuIds(env);
+                await writeSyncedFeishuIds(env, [messageId, ...syncedIds]);
+              }
               await replyFeishuMessage(
                 messageId,
                 `小思狐已收到！已存入拾光收集箱（待整理 ${updated.length} 条），周末打开网页即可一键整理。`,
@@ -390,13 +441,53 @@ export default {
       }
     }
 
-    // 4. 网页端拉取收集箱（GET /api/inbox）
+    // 4. 网页端拉取收集箱（GET /api/inbox，自动触发飞书收集群主动拉取）
     if (pathname === '/api/inbox' && request.method === 'GET') {
       if (!checkSyncAuth(request, url, env)) {
         return jsonResponse({ error: 'Unauthorized' }, 401);
       }
-      const items = await readInbox(env);
-      return jsonResponse({ items });
+      let items = await readInbox(env);
+      let feishuSync: {
+        enabled: boolean;
+        chatsCount: number;
+        pulledCount: number;
+        error?: string;
+      } = {
+        enabled: false,
+        chatsCount: 0,
+        pulledCount: 0,
+      };
+
+      const skipFeishu = url.searchParams.get('skipFeishu') === '1';
+      if (!skipFeishu && env.FEISHU_APP_ID && env.FEISHU_APP_SECRET) {
+        const syncedIds = await readSyncedFeishuIds(env);
+        const syncedSet = new Set(syncedIds);
+        const pullResult = await pullFeishuGroupMessages(
+          env,
+          syncedSet,
+          getTodayDateString(),
+        );
+        feishuSync = {
+          enabled: pullResult.enabled,
+          chatsCount: pullResult.chatsCount,
+          pulledCount: pullResult.pulledCount,
+          ...(pullResult.error ? { error: pullResult.error } : {}),
+        };
+
+        if (pullResult.items.length > 0) {
+          const existingIds = new Set(items.map((i) => i.id));
+          const uniqueNew = pullResult.items.filter((i) => !existingIds.has(i.id));
+          if (uniqueNew.length > 0) {
+            items = [...uniqueNew, ...items];
+            await writeInbox(env, items);
+          }
+        }
+        if (pullResult.newSyncedIds.length > 0) {
+          await writeSyncedFeishuIds(env, [...pullResult.newSyncedIds, ...syncedIds]);
+        }
+      }
+
+      return jsonResponse({ items, feishuSync });
     }
 
     // 5. 外部入口直传（POST /api/inbox，兼容 iOS 快捷指令表单/纯文本/JSON/裸 Base64）

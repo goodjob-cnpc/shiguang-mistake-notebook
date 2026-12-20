@@ -2,6 +2,21 @@ export interface FeishuEnv {
   FEISHU_APP_ID?: string;
   FEISHU_APP_SECRET?: string;
   FEISHU_VERIFICATION_TOKEN?: string;
+  FEISHU_CHAT_ID?: string;
+}
+
+export interface FeishuChatSummary {
+  chat_id: string;
+  name: string;
+}
+
+export interface FeishuPullResult {
+  enabled: boolean;
+  chatsCount: number;
+  pulledCount: number;
+  items: FeishuStoredItem[];
+  newSyncedIds: string[];
+  error?: string;
 }
 
 export interface FeishuStoredItem {
@@ -30,22 +45,95 @@ async function arrayBufferToDataUrl(buf: ArrayBuffer, mimeType: string): Promise
   return `data:${cleanMime};base64,${btoa(binary)}`;
 }
 
+async function getTenantAccessTokenWithError(
+  env: FeishuEnv,
+): Promise<{ token: string | null; error?: string }> {
+  if (!env.FEISHU_APP_ID || !env.FEISHU_APP_SECRET) {
+    return { token: null, error: '未配置 FEISHU_APP_ID 或 FEISHU_APP_SECRET' };
+  }
+  try {
+    const res = await fetch(
+      'https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          app_id: env.FEISHU_APP_ID,
+          app_secret: env.FEISHU_APP_SECRET,
+        }),
+      },
+    );
+    if (!res.ok) {
+      return { token: null, error: `飞书鉴权 HTTP ${res.status}` };
+    }
+    const data = (await res.json()) as {
+      code?: number;
+      msg?: string;
+      tenant_access_token?: string;
+    };
+    if (data.code === 0 && data.tenant_access_token) {
+      return { token: data.tenant_access_token };
+    }
+    return {
+      token: null,
+      error: `飞书鉴权失败（code ${data.code ?? 'unknown'}: ${data.msg ?? '未知错误'}）`,
+    };
+  } catch (err) {
+    return {
+      token: null,
+      error: `无法连接飞书接口：${err instanceof Error ? err.message : '网络异常'}`,
+    };
+  }
+}
+
 async function getTenantAccessToken(env: FeishuEnv): Promise<string | null> {
-  if (!env.FEISHU_APP_ID || !env.FEISHU_APP_SECRET) return null;
-  const res = await fetch(
-    'https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        app_id: env.FEISHU_APP_ID,
-        app_secret: env.FEISHU_APP_SECRET,
-      }),
-    },
-  );
-  if (!res.ok) return null;
-  const data = (await res.json()) as { code?: number; tenant_access_token?: string };
-  return data.code === 0 && data.tenant_access_token ? data.tenant_access_token : null;
+  const { token } = await getTenantAccessTokenWithError(env);
+  return token;
+}
+
+export async function listFeishuBotChats(
+  env: FeishuEnv,
+): Promise<{ ok: boolean; chats: FeishuChatSummary[]; error?: string }> {
+  const { token, error } = await getTenantAccessTokenWithError(env);
+  if (!token) {
+    return { ok: false, chats: [], error };
+  }
+  try {
+    const res = await fetch(
+      'https://open.feishu.cn/open-apis/im/v1/chats?page_size=50',
+      {
+        headers: { Authorization: `Bearer ${token}` },
+      },
+    );
+    if (!res.ok) {
+      return { ok: false, chats: [], error: `获取飞书群列表 HTTP ${res.status}` };
+    }
+    const data = (await res.json()) as {
+      code?: number;
+      msg?: string;
+      data?: { items?: { chat_id?: string; name?: string }[] };
+    };
+    if (data.code !== 0) {
+      return {
+        ok: false,
+        chats: [],
+        error: `获取飞书群列表失败（code ${data.code ?? 'unknown'}: ${data.msg ?? '未知错误'}）`,
+      };
+    }
+    const chats: FeishuChatSummary[] = (data.data?.items ?? [])
+      .filter((c): c is { chat_id: string; name?: string } => Boolean(c.chat_id))
+      .map((c) => ({
+        chat_id: c.chat_id,
+        name: c.name || '未命名群聊',
+      }));
+    return { ok: true, chats };
+  } catch (err) {
+    return {
+      ok: false,
+      chats: [],
+      error: `拉取飞书群列表网络异常：${err instanceof Error ? err.message : '未知错误'}`,
+    };
+  }
 }
 
 async function downloadFeishuMessageResource(
@@ -236,4 +324,358 @@ export async function parseFeishuMessageEvent(
   }
 
   return { item: null, messageId };
+}
+
+interface FeishuRawPostElement {
+  tag?: string;
+  text?: string;
+  image_key?: string;
+}
+
+interface FeishuRawPostBlock {
+  title?: string;
+  content?: FeishuRawPostElement[][];
+  zh_cn?: { title?: string; content?: FeishuRawPostElement[][] };
+  en_us?: { title?: string; content?: FeishuRawPostElement[][] };
+}
+
+interface FeishuHistoryMessage {
+  message_id?: string;
+  msg_type?: string;
+  deleted?: boolean;
+  sender?: { sender_type?: string };
+  body?: { content?: string };
+}
+
+const MAX_PULL_CHATS = 5;
+const MAX_MEDIA_DOWNLOADS_PER_PULL = 10;
+
+function stripFeishuMentions(raw: string): string {
+  return raw.replace(/@_user_\d+/g, '').trim();
+}
+
+function extractPostContent(parsed: FeishuRawPostBlock): {
+  text: string;
+  imageKey?: string;
+} {
+  const block =
+    parsed.content
+      ? parsed
+      : (parsed.zh_cn ?? parsed.en_us ?? {});
+  const lines: string[] = [];
+  if (block.title?.trim()) {
+    lines.push(block.title.trim());
+  }
+  let imageKey: string | undefined;
+  for (const row of block.content ?? []) {
+    if (!Array.isArray(row)) continue;
+    const rowParts: string[] = [];
+    for (const el of row) {
+      if (!el || typeof el !== 'object') continue;
+      if (el.tag === 'text' && typeof el.text === 'string') {
+        rowParts.push(el.text);
+      } else if (el.tag === 'a' && typeof el.text === 'string') {
+        rowParts.push(el.text);
+      } else if (el.tag === 'img' && el.image_key && !imageKey) {
+        imageKey = el.image_key;
+      }
+    }
+    const joined = stripFeishuMentions(rowParts.join(''));
+    if (joined) lines.push(joined);
+  }
+  return { text: lines.join('\n').trim(), imageKey };
+}
+
+export async function pullFeishuGroupMessages(
+  env: FeishuEnv,
+  syncedIdSet: Set<string>,
+  today: string,
+): Promise<FeishuPullResult> {
+  if (!env.FEISHU_APP_ID || !env.FEISHU_APP_SECRET) {
+    return {
+      enabled: false,
+      chatsCount: 0,
+      pulledCount: 0,
+      items: [],
+      newSyncedIds: [],
+    };
+  }
+
+  const tokenRes = await getTenantAccessTokenWithError(env);
+  if (!tokenRes.token) {
+    return {
+      enabled: true,
+      chatsCount: 0,
+      pulledCount: 0,
+      items: [],
+      newSyncedIds: [],
+      error: tokenRes.error,
+    };
+  }
+  const token = tokenRes.token;
+
+  const chatsRes = await listFeishuBotChats(env);
+  if (!chatsRes.ok) {
+    return {
+      enabled: true,
+      chatsCount: 0,
+      pulledCount: 0,
+      items: [],
+      newSyncedIds: [],
+      error: chatsRes.error,
+    };
+  }
+
+  const targetChats = env.FEISHU_CHAT_ID?.trim()
+    ? chatsRes.chats.filter((c) => c.chat_id === env.FEISHU_CHAT_ID?.trim())
+    : chatsRes.chats.slice(0, MAX_PULL_CHATS);
+
+  const items: FeishuStoredItem[] = [];
+  const newSyncedIds: string[] = [];
+  let mediaDownloads = 0;
+
+  try {
+    for (const chat of targetChats) {
+      const msgUrl =
+        `https://open.feishu.cn/open-apis/im/v1/messages` +
+        `?container_id_type=chat&container_id=${encodeURIComponent(chat.chat_id)}` +
+        `&sort_type=ByCreateTimeDesc&page_size=20`;
+      const res = await fetch(msgUrl, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        return {
+          enabled: true,
+          chatsCount: targetChats.length,
+          pulledCount: items.length,
+          items,
+          newSyncedIds,
+          error: `拉取飞书消息失败（HTTP ${res.status}）`,
+        };
+      }
+      const data = (await res.json()) as {
+        code?: number;
+        msg?: string;
+        data?: { items?: FeishuHistoryMessage[] };
+      };
+      if (data.code !== 0) {
+        return {
+          enabled: true,
+          chatsCount: targetChats.length,
+          pulledCount: items.length,
+          items,
+          newSyncedIds,
+          error: `拉取飞书消息失败（code ${data.code ?? 'unknown'}: ${data.msg ?? '未知错误'}）`,
+        };
+      }
+
+      for (const msg of data.data?.items ?? []) {
+        const messageId = msg.message_id ?? '';
+        if (!messageId || msg.deleted) continue;
+        if (syncedIdSet.has(messageId) || newSyncedIds.includes(messageId)) continue;
+        if (msg.sender?.sender_type === 'app') continue;
+
+        const msgType = (msg.msg_type ?? '').toLowerCase();
+        const rawContent = msg.body?.content ?? '';
+        if (!rawContent) continue;
+
+        let parsedContent: Record<string, unknown> = {};
+        try {
+          parsedContent = JSON.parse(rawContent) as Record<string, unknown>;
+        } catch {
+          continue;
+        }
+
+        const itemId = `fs_${messageId}`;
+
+        if (msgType === 'text') {
+          const text = stripFeishuMentions(String(parsedContent.text ?? ''));
+          if (!text) continue;
+          items.push({
+            id: itemId,
+            kind: 'text',
+            sourceChannel: 'feishu_bot',
+            sourceLabel: '飞书收集群 · 文字',
+            content: text,
+            createdAt: today,
+          });
+          newSyncedIds.push(messageId);
+          continue;
+        }
+
+        if (msgType === 'image' && typeof parsedContent.image_key === 'string') {
+          let dl: { dataUrl: string; mimeType: string } | null = null;
+          if (mediaDownloads < MAX_MEDIA_DOWNLOADS_PER_PULL) {
+            mediaDownloads += 1;
+            dl = await downloadFeishuMessageResource(
+              messageId,
+              parsedContent.image_key,
+              'image',
+              token,
+            );
+          }
+          items.push({
+            id: itemId,
+            kind: 'photo',
+            sourceChannel: 'feishu_bot',
+            sourceLabel: '飞书收集群 · 图片',
+            content: dl
+              ? '（飞书收集群图片，待 Gemini 识别题干与公式）'
+              : '（收到飞书图片，超出 4MB 或本次拉取附件上限）',
+            imageDataUrl: dl?.dataUrl,
+            attachmentMimeType: dl?.mimeType,
+            createdAt: today,
+          });
+          newSyncedIds.push(messageId);
+          continue;
+        }
+
+        if (msgType === 'file' && typeof parsedContent.file_key === 'string') {
+          const fileName =
+            typeof parsedContent.file_name === 'string' && parsedContent.file_name.trim()
+              ? parsedContent.file_name.trim()
+              : '试卷文档.pdf';
+          const lower = fileName.toLowerCase();
+          const isPdf = lower.endsWith('.pdf');
+          const isImage = /\.(png|jpe?g|webp)$/.test(lower);
+
+          let dl: { dataUrl: string; mimeType: string } | null = null;
+          if (mediaDownloads < MAX_MEDIA_DOWNLOADS_PER_PULL) {
+            mediaDownloads += 1;
+            dl = await downloadFeishuMessageResource(
+              messageId,
+              parsedContent.file_key,
+              'file',
+              token,
+            );
+          }
+
+          if (isImage) {
+            const mime = lower.endsWith('.png')
+              ? 'image/png'
+              : lower.endsWith('.webp')
+                ? 'image/webp'
+                : 'image/jpeg';
+            items.push({
+              id: itemId,
+              kind: 'photo',
+              sourceChannel: 'feishu_bot',
+              sourceLabel: '飞书收集群 · 图片',
+              content: dl
+                ? `（飞书发来图片文件：${fileName}，待 Gemini 识别题干与公式）`
+                : `（收到飞书图片文件：${fileName}，超出 4MB 或下载失败）`,
+              imageDataUrl: dl
+                ? dl.dataUrl.replace(/^data:[^;]+;/, `data:${mime};`)
+                : undefined,
+              attachmentName: fileName,
+              attachmentMimeType: mime,
+              createdAt: today,
+            });
+          } else if (isPdf) {
+            items.push({
+              id: itemId,
+              kind: 'pdf',
+              sourceChannel: 'feishu_bot',
+              sourceLabel: '飞书收集群 · PDF',
+              content: dl
+                ? `（飞书收集群 PDF：${fileName}，待 Gemini 拆题解析）`
+                : `（收到飞书 PDF：${fileName}，超出 4MB 或下载失败）`,
+              attachmentDataUrl: dl
+                ? dl.dataUrl.replace(/^data:[^;]+;/, 'data:application/pdf;')
+                : undefined,
+              attachmentName: fileName,
+              attachmentMimeType: 'application/pdf',
+              createdAt: today,
+            });
+          } else {
+            items.push({
+              id: itemId,
+              kind: 'text',
+              sourceChannel: 'feishu_bot',
+              sourceLabel: '飞书收集群 · 文件',
+              content: `（收到飞书文件：${fileName}）`,
+              attachmentName: fileName,
+              attachmentMimeType: dl?.mimeType,
+              createdAt: today,
+            });
+          }
+          newSyncedIds.push(messageId);
+          continue;
+        }
+
+        if (msgType === 'audio' && typeof parsedContent.file_key === 'string') {
+          let dl: { dataUrl: string; mimeType: string } | null = null;
+          if (mediaDownloads < MAX_MEDIA_DOWNLOADS_PER_PULL) {
+            mediaDownloads += 1;
+            dl = await downloadFeishuMessageResource(
+              messageId,
+              parsedContent.file_key,
+              'file',
+              token,
+            );
+          }
+          items.push({
+            id: itemId,
+            kind: 'audio',
+            sourceChannel: 'feishu_bot',
+            sourceLabel: '飞书收集群 · 语音',
+            content: dl
+              ? '（飞书收集群语音消息，待 Gemini 听写并归类）'
+              : '（收到飞书语音，超出 4MB 或下载失败）',
+            attachmentDataUrl: dl?.dataUrl,
+            attachmentName: '飞书语音.opus',
+            attachmentMimeType: dl?.mimeType ?? 'audio/ogg',
+            createdAt: today,
+          });
+          newSyncedIds.push(messageId);
+          continue;
+        }
+
+        if (msgType === 'post') {
+          const { text, imageKey } = extractPostContent(
+            parsedContent as FeishuRawPostBlock,
+          );
+          let dl: { dataUrl: string; mimeType: string } | null = null;
+          if (imageKey && mediaDownloads < MAX_MEDIA_DOWNLOADS_PER_PULL) {
+            mediaDownloads += 1;
+            dl = await downloadFeishuMessageResource(
+              messageId,
+              imageKey,
+              'image',
+              token,
+            );
+          }
+          if (!text && !dl) continue;
+          items.push({
+            id: itemId,
+            kind: dl ? 'photo' : 'text',
+            sourceChannel: 'feishu_bot',
+            sourceLabel: dl ? '飞书收集群 · 图文' : '飞书收集群 · 富文本',
+            content: text || '（飞书收集群图文消息，待 Gemini 识别）',
+            imageDataUrl: dl?.dataUrl,
+            attachmentMimeType: dl?.mimeType,
+            createdAt: today,
+          });
+          newSyncedIds.push(messageId);
+        }
+      }
+    }
+
+    return {
+      enabled: true,
+      chatsCount: targetChats.length,
+      pulledCount: items.length,
+      items,
+      newSyncedIds,
+    };
+  } catch (err) {
+    return {
+      enabled: true,
+      chatsCount: targetChats.length,
+      pulledCount: items.length,
+      items,
+      newSyncedIds,
+      error: `拉取飞书消息异常：${err instanceof Error ? err.message : '未知错误'}`,
+    };
+  }
 }

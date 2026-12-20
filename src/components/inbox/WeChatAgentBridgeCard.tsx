@@ -13,7 +13,7 @@ import {
   Bot,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
-import { pullFromWeChatEndpoint, type RawExternalInboxItem } from '../../services/aiEngine';
+import { pullCloudInboxWithMeta, type RawExternalInboxItem } from '../../services/aiEngine';
 import { TactileButton } from '../ui/TactileButton';
 
 function getToday(): string {
@@ -33,7 +33,7 @@ export function WeChatAgentBridgeCard() {
   const [showFeishuGuide, setShowFeishuGuide] = useState(false);
   const [showImportBox, setShowImportBox] = useState(false);
   const [importText, setImportText] = useState('');
-  const [copiedKey, setCopiedKey] = useState<'token' | 'capture' | 'feishu' | null>(null);
+  const [copiedKey, setCopiedKey] = useState<'token' | 'capture' | null>(null);
 
   const captureBaseUrl =
     typeof window !== 'undefined'
@@ -44,27 +44,14 @@ export function WeChatAgentBridgeCard() {
       ? `${captureBaseUrl}#endpoint=${encodeURIComponent(aiConfig.syncEndpointUrl.trim())}&token=${encodeURIComponent(aiConfig.webhookToken.trim())}`
       : captureBaseUrl;
 
-  let feishuCallbackUrl =
-    'https://shiguang-wechat-bridge.wechat-bridge.workers.dev/feishu/webhook';
-  try {
-    if (aiConfig.syncEndpointUrl.trim()) {
-      const parsed = new URL(aiConfig.syncEndpointUrl.trim());
-      feishuCallbackUrl = `${parsed.origin}/feishu/webhook`;
-    }
-  } catch {
-    // 保留默认 Worker 回调地址
-  }
-
-  const handleCopy = async (text: string, key: 'token' | 'capture' | 'feishu') => {
+  const handleCopy = async (text: string, key: 'token' | 'capture') => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
       pushToast(
         key === 'token'
           ? '已复制同步 Token'
-          : key === 'capture'
-            ? '已复制全平台速传专属链接（含自动绑定参数）'
-            : '已复制飞书机器人回调地址',
+          : '已复制全平台速传专属链接（含自动绑定参数）',
         'success',
       );
       window.setTimeout(() => setCopiedKey(null), 1800);
@@ -80,17 +67,28 @@ export function WeChatAgentBridgeCard() {
     }
     setSyncing(true);
     try {
-      const pulled = await pullFromWeChatEndpoint(
+      const { items: pulled, feishuSync } = await pullCloudInboxWithMeta(
         aiConfig.syncEndpointUrl,
         aiConfig.webhookToken,
       );
       const added = addInboxItems(pulled);
-      pushToast(
-        added > 0
-          ? `已从云端收集箱同步 ${added} 条新资料！`
-          : '已连接云端收集箱，暂无新投递资料',
-        added > 0 ? 'success' : 'info',
-      );
+      if (feishuSync?.error) {
+        pushToast(
+          added > 0
+            ? `已同步 ${added} 条，但飞书拉取异常：${feishuSync.error}`
+            : `飞书拉取异常：${feishuSync.error}`,
+          'warning',
+        );
+      } else if (feishuSync?.enabled && feishuSync.chatsCount === 0 && added === 0) {
+        pushToast('飞书机器人已连通，请先把机器人拉进你的收集群', 'info');
+      } else {
+        pushToast(
+          added > 0
+            ? `已从云端 / 飞书收集群同步 ${added} 条新资料！`
+            : '已连接云端收集箱，暂无新投递资料',
+          added > 0 ? 'success' : 'info',
+        );
+      }
     } catch (err) {
       pushToast(
         `同步失败：${err instanceof Error ? err.message : '请检查地址或跨域配置'}`,
@@ -338,32 +336,34 @@ export function WeChatAgentBridgeCard() {
         </div>
       )}
 
-      {/* 飞书个人免费机器人配置指引 */}
+      {/* 飞书收集群主动拉取（免回调）4步指引 */}
       {showFeishuGuide && (
         <div className="rounded-2xl border-2 border-dashed border-brand/35 bg-brand-light/30 p-3.5 space-y-2.5 text-xs font-semibold text-slate-700">
           <div className="font-black text-brand-dark">
-            飞书免费个人机器人（支持 iOS / Android / PC 发图、PDF、语音、文字）
+            飞书「专属收集群」主动拉取模式（零回调、免域名、免备案、iOS/Android/PC 通用）
           </div>
-          <ol className="list-decimal pl-4 space-y-1 leading-relaxed text-[11px] sm:text-xs">
-            <li>登录飞书开放平台（open.feishu.cn）创建企业自建应用（个人免费团队可用）。</li>
-            <li>开启「机器人」能力，并添加事件订阅 <code className="px-1 bg-white rounded">im.message.receive_v1</code>。</li>
-            <li>事件订阅回调地址填写下方 URL：</li>
+          <ol className="list-decimal pl-4 space-y-1.5 leading-relaxed text-[11px] sm:text-xs">
+            <li>
+              登录飞书开放平台（open.feishu.cn）新建 1 个自建应用（个人免费团队可用），开启「机器人」能力。
+            </li>
+            <li>
+              在「权限管理」中勾选以下 4 个只读/资源权限：
+              <div className="flex flex-wrap gap-1.5 mt-1">
+                <code className="px-1.5 py-0.5 bg-white border border-card-border rounded text-[11px]">im:chat:readonly</code>
+                <code className="px-1.5 py-0.5 bg-white border border-card-border rounded text-[11px]">im:message:readonly</code>
+                <code className="px-1.5 py-0.5 bg-white border border-card-border rounded text-[11px]">im:message.group_msg</code>
+                <code className="px-1.5 py-0.5 bg-white border border-card-border rounded text-[11px]">im:resource</code>
+              </div>
+            </li>
+            <li>
+              在「版本管理与发布」发布版本 <code>1.0.0</code>（无需配置事件订阅或回调地址！），将 <code>App ID</code> 与 <code>App Secret</code> 写入 Worker Secret。
+            </li>
+            <li>
+              在飞书新建一个「拾光错题收集箱」群聊并拉入该机器人，以后直接往群里发照片、PDF、语音或文字，点击上方「立即同步云端收集箱」即可自动拉回并去重。
+            </li>
           </ol>
-          <div className="flex items-center gap-2 bg-white border border-card-border rounded-xl p-2">
-            <code className="flex-1 min-w-0 truncate text-[11px] font-mono font-bold text-slate-700">
-              {feishuCallbackUrl}
-            </code>
-            <button
-              type="button"
-              onClick={() => void handleCopy(feishuCallbackUrl, 'feishu')}
-              className="min-h-[30px] px-2.5 rounded-lg bg-brand-light text-brand-dark text-[11px] font-black inline-flex items-center gap-1 cursor-pointer shrink-0"
-            >
-              {copiedKey === 'feishu' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-              复制
-            </button>
-          </div>
-          <p className="text-[11px] text-amber-900 bg-pending-light border border-pending/40 rounded-xl p-2 leading-relaxed">
-            <strong>网络提示：</strong>由于飞书国内服务器访问 <code>*.workers.dev</code> 可能存在波动，如校验地址超时，可在飞书后台改用官方「WebSocket 长连接」模式（无需公网域名），或绑定国内可达回调域名；平时用上方「复制手机速传链接」放到手机桌面/微信浮窗则零限制即刻可用。
+          <p className="text-[11px] text-mastered-dark bg-mastered-light border border-mastered/30 rounded-xl p-2 leading-relaxed">
+            <strong>无需回调 URL：</strong>由 Cloudflare Worker 主动调用 <code>open.feishu.cn</code> 拉取，彻底避开企业微信 <code>-30065</code> 回调失败问题。
           </p>
         </div>
       )}

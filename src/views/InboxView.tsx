@@ -15,7 +15,7 @@ export function InboxView() {
 
   const autoPulledRef = useRef(false);
 
-  // 打开收集箱时，若已配置微信智能体同步接口则自动静默拉取一次
+  // 打开收集箱时，若已配置云端同步接口则自动静默拉取一次（含飞书收集群主动拉取）
   useEffect(() => {
     if (autoPulledRef.current) return;
     if (!aiConfig.autoPullWeChat || !aiConfig.syncEndpointUrl.trim()) return;
@@ -25,7 +25,7 @@ export function InboxView() {
       .then((items) => {
         const added = addInboxItems(items);
         if (added > 0) {
-          pushToast(`已自动同步 ${added} 条来自微信 AI 智能体的新资料！`, 'success');
+          pushToast(`已自动同步 ${added} 条来自飞书收集群 / 全平台速传的新资料！`, 'success');
         }
       })
       .catch(() => {
@@ -45,7 +45,7 @@ export function InboxView() {
             多端极简收集箱
           </h1>
           <p className="text-xs sm:text-sm font-semibold text-slate-500 mt-1">
-            平时微信直接丢给 AI 智能体，周末打开这里一键批量结构化入库，不填表、不分类
+            平时把试卷图、PDF、语音或灵感直接丢进飞书收集群，周末打开这里一键批量结构化入库
           </p>
         </div>
 
