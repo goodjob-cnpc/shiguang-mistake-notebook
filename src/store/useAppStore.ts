@@ -1,0 +1,600 @@
+import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+import {
+  DEFAULT_PROFILE,
+  SEED_KNOWLEDGE_NODES,
+  SEED_MISTAKES,
+  SEED_REFLECTIONS,
+} from '../data/seed';
+import {
+  getStageByGrade,
+  type AIConfig,
+  type ErrorDimension,
+  type Grade,
+  type InboxItem,
+  type KnowledgeNode,
+  type KnowledgeSource,
+  type KnowledgeStatus,
+  type KnowledgeSystem,
+  type Mistake,
+  type NavTab,
+  type QuizRecord,
+  type Reflection,
+  type UserProfile,
+} from '../types/schema';
+
+export type ToastTone = 'success' | 'info' | 'warning' | 'danger';
+
+export interface ToastItem {
+  id: string;
+  message: string;
+  tone: ToastTone;
+}
+
+export interface MistakeFilters {
+  grade: Grade | '全部';
+  subject: string;
+  knowledgeNodeId: string | null;
+  dimension: ErrorDimension | '全部';
+  status: '全部' | 'pending' | 'mastered';
+  keyword: string;
+}
+
+export interface QuizTarget {
+  knowledgeNodeId: string;
+  nodeName: string;
+  system: KnowledgeSystem;
+  grade: Grade;
+  module: string;
+}
+
+export const DEFAULT_MISTAKE_FILTERS: MistakeFilters = {
+  grade: '全部',
+  subject: '全部',
+  knowledgeNodeId: null,
+  dimension: '全部',
+  status: '全部',
+  keyword: '',
+};
+
+function generateToken(): string {
+  return `sg_${Math.random().toString(36).slice(2, 10)}${Math.random().toString(36).slice(2, 6)}`;
+}
+
+export const DEFAULT_AI_CONFIG: AIConfig = {
+  gemini: {
+    enabled: true,
+    apiKey: '',
+    model: 'gemini-2.5-flash',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+  },
+  openai: {
+    enabled: true,
+    apiKey: '',
+    model: 'gpt-4o-mini',
+    baseUrl: 'https://api.openai.com/v1',
+  },
+  enableLocalFallback: true,
+  webhookToken: 'sg_demo_wechat_sync',
+  syncEndpointUrl: '',
+  autoPullWeChat: true,
+};
+
+interface PersistedSlice {
+  userProfile: UserProfile;
+  knowledgeNodes: KnowledgeNode[];
+  mistakes: Mistake[];
+  reflections: Reflection[];
+  quizRecords: QuizRecord[];
+  inboxItems: InboxItem[];
+  selectedPrintMistakeIds: string[];
+  aiConfig: AIConfig;
+}
+
+interface AppState extends PersistedSlice {
+  // 非持久化 UI 状态
+  activeTab: NavTab;
+  selectedTimelineGrade: Grade;
+  selectedKnowledgeSystem: KnowledgeSystem;
+  mistakeFilters: MistakeFilters;
+  pendingQuizTarget: QuizTarget | null;
+  isProfileModalOpen: boolean;
+  isAISettingsOpen: boolean;
+  isMobileDrawerOpen: boolean;
+  toasts: ToastItem[];
+
+  // Actions
+  setActiveTab: (tab: NavTab) => void;
+  setSelectedTimelineGrade: (grade: Grade) => void;
+  setSelectedKnowledgeSystem: (system: KnowledgeSystem) => void;
+  setKnowledgeNodeStatus: (
+    nodeId: string,
+    status: KnowledgeStatus,
+    source?: KnowledgeSource,
+    alsoClearLinkedMistakes?: boolean,
+  ) => void;
+  drillDownToMistakes: (partial: Partial<MistakeFilters>, reasonLabel?: string) => void;
+  setMistakeFilter: (partial: Partial<MistakeFilters>) => void;
+  resetMistakeFilters: () => void;
+  toggleMistakeStatus: (mistakeId: string) => void;
+  togglePrintMistake: (mistakeId: string) => void;
+  setSelectedPrintMistakeIds: (ids: string[]) => void;
+  launchQuizForKnowledgeNode: (node: KnowledgeNode) => void;
+  clearPendingQuizTarget: () => void;
+  openProfileModal: () => void;
+  closeProfileModal: () => void;
+  openAISettings: () => void;
+  closeAISettings: () => void;
+  updateAIConfig: (partial: Partial<AIConfig>) => void;
+  regenerateWebhookToken: () => void;
+  addInboxItem: (item: InboxItem) => void;
+  addInboxItems: (items: InboxItem[]) => number;
+  removeInboxItem: (id: string) => void;
+  clearInbox: () => void;
+  commitOrganizedResults: (
+    newMistakes: Mistake[],
+    newReflections: Reflection[],
+    processedIds: string[],
+  ) => void;
+  commitQuizResult: (
+    record: QuizRecord,
+    masteredNodeIds: string[],
+    wrongNodeIds: string[],
+    earnedStars: number,
+  ) => void;
+  importQuizWrongsToMistakes: (newMistakes: Mistake[]) => void;
+  setMobileDrawerOpen: (open: boolean) => void;
+  updateProfile: (partial: Partial<Omit<UserProfile, 'id' | 'stage'>>) => void;
+  pushToast: (message: string, tone?: ToastTone) => void;
+  dismissToast: (id: string) => void;
+  resetDemoData: () => void;
+}
+
+const INITIAL_PERSISTED: PersistedSlice = {
+  userProfile: DEFAULT_PROFILE,
+  knowledgeNodes: SEED_KNOWLEDGE_NODES,
+  mistakes: SEED_MISTAKES,
+  reflections: SEED_REFLECTIONS,
+  quizRecords: [],
+  inboxItems: [],
+  selectedPrintMistakeIds: SEED_MISTAKES.filter((m) => m.status === 'pending').map(
+    (m) => m.id,
+  ),
+  aiConfig: DEFAULT_AI_CONFIG,
+};
+
+function getTodayIsoDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export const useAppStore = create<AppState>()(
+  persist(
+    (set, get) => ({
+      ...INITIAL_PERSISTED,
+      activeTab: 'growth',
+      selectedTimelineGrade: DEFAULT_PROFILE.currentGrade,
+      selectedKnowledgeSystem: '小学数学-高思',
+      mistakeFilters: { ...DEFAULT_MISTAKE_FILTERS },
+      pendingQuizTarget: null,
+      isProfileModalOpen: false,
+      isAISettingsOpen: false,
+      isMobileDrawerOpen: false,
+      toasts: [],
+
+      setActiveTab: (tab) => {
+        set({ activeTab: tab, isMobileDrawerOpen: false });
+      },
+
+      setSelectedTimelineGrade: (grade) => {
+        set({ selectedTimelineGrade: grade });
+      },
+
+      setSelectedKnowledgeSystem: (system) => {
+        set({ selectedKnowledgeSystem: system });
+      },
+
+      setKnowledgeNodeStatus: (
+        nodeId,
+        status,
+        source = 'manual',
+        alsoClearLinkedMistakes = false,
+      ) => {
+        const node = get().knowledgeNodes.find((n) => n.id === nodeId);
+        if (!node) return;
+
+        const prevStatus = node.status;
+        const today = getTodayIsoDate();
+        let starDelta = 0;
+        if (prevStatus === 'unverified' && status === 'mastered') {
+          starDelta = 5;
+        } else if (prevStatus === 'need_work' && status === 'mastered') {
+          starDelta = 10;
+        }
+
+        let clearedCount = 0;
+        set((state) => {
+          const nextMistakes = alsoClearLinkedMistakes && status === 'mastered'
+            ? state.mistakes.map((m) => {
+                if (m.knowledgeNodeId === nodeId && m.status === 'pending') {
+                  clearedCount += 1;
+                  return { ...m, status: 'mastered' as const };
+                }
+                return m;
+              })
+            : state.mistakes;
+
+          return {
+            knowledgeNodes: state.knowledgeNodes.map((n) =>
+              n.id === nodeId
+                ? { ...n, status, source, updatedAt: today }
+                : n,
+            ),
+            mistakes: nextMistakes,
+            userProfile:
+              starDelta > 0
+                ? { ...state.userProfile, stars: state.userProfile.stars + starDelta }
+                : state.userProfile,
+          };
+        });
+
+        if (status === 'mastered') {
+          const extra =
+            clearedCount > 0 ? `，同步核销 ${clearedCount} 道关联错题` : '';
+          const starTip = starDelta > 0 ? `，智慧星 +${starDelta}` : '';
+          get().pushToast(`已点亮「${node.name}」${extra}${starTip}！`, 'success');
+        } else if (status === 'unverified') {
+          get().pushToast(`已将「${node.name}」重置为未验证状态`, 'info');
+        } else {
+          get().pushToast(`已将「${node.name}」标记为待攻克`, 'warning');
+        }
+      },
+
+      drillDownToMistakes: (partial, reasonLabel) => {
+        set({
+          mistakeFilters: {
+            ...DEFAULT_MISTAKE_FILTERS,
+            ...partial,
+          },
+          activeTab: 'mistakes',
+          isMobileDrawerOpen: false,
+        });
+        if (reasonLabel) {
+          get().pushToast(`已定位到错题筛选：${reasonLabel}`, 'info');
+        }
+      },
+
+      setMistakeFilter: (partial) => {
+        set((state) => ({
+          mistakeFilters: {
+            ...state.mistakeFilters,
+            ...partial,
+          },
+        }));
+      },
+
+      resetMistakeFilters: () => {
+        set({ mistakeFilters: { ...DEFAULT_MISTAKE_FILTERS } });
+      },
+
+      toggleMistakeStatus: (mistakeId) => {
+        const state = get();
+        const target = state.mistakes.find((m) => m.id === mistakeId);
+        if (!target) return;
+
+        const nextStatus: Mistake['status'] =
+          target.status === 'mastered' ? 'pending' : 'mastered';
+        const today = getTodayIsoDate();
+        const nextMistakes = state.mistakes.map((m) =>
+          m.id === mistakeId ? { ...m, status: nextStatus } : m,
+        );
+
+        let linkedNodeUpdated = false;
+        let linkedNodeName = '';
+        const nodeId = target.knowledgeNodeId;
+
+        const nextNodes = nodeId
+          ? state.knowledgeNodes.map((node) => {
+              if (node.id !== nodeId) return node;
+              linkedNodeName = node.name;
+              if (nextStatus === 'mastered') {
+                const hasOtherPending = nextMistakes.some(
+                  (m) => m.knowledgeNodeId === nodeId && m.status === 'pending',
+                );
+                if (!hasOtherPending && node.status !== 'mastered') {
+                  linkedNodeUpdated = true;
+                  return {
+                    ...node,
+                    status: 'mastered' as const,
+                    source: 'mistake_linked' as const,
+                    updatedAt: today,
+                  };
+                }
+              } else if (node.status !== 'need_work') {
+                linkedNodeUpdated = true;
+                return {
+                  ...node,
+                  status: 'need_work' as const,
+                  source: 'mistake_linked' as const,
+                  updatedAt: today,
+                };
+              }
+              return node;
+            })
+          : state.knowledgeNodes;
+
+        const starDelta = nextStatus === 'mastered' ? 10 : 0;
+        set({
+          mistakes: nextMistakes,
+          knowledgeNodes: nextNodes,
+          userProfile:
+            starDelta > 0
+              ? { ...state.userProfile, stars: state.userProfile.stars + starDelta }
+              : state.userProfile,
+        });
+
+        if (nextStatus === 'mastered') {
+          const mapTip = linkedNodeUpdated
+            ? `，知识点「${linkedNodeName}」已同步点亮`
+            : '';
+          get().pushToast(`太棒了！错题已核销，智慧星 +10${mapTip}！`, 'success');
+        } else {
+          const mapTip = linkedNodeUpdated
+            ? `，知识点「${linkedNodeName}」已标记为待攻克`
+            : '';
+          get().pushToast(`已恢复为待攻克状态${mapTip}`, 'info');
+        }
+      },
+
+      togglePrintMistake: (mistakeId) => {
+        const exists = get().selectedPrintMistakeIds.includes(mistakeId);
+        set((state) => ({
+          selectedPrintMistakeIds: exists
+            ? state.selectedPrintMistakeIds.filter((id) => id !== mistakeId)
+            : [...state.selectedPrintMistakeIds, mistakeId],
+        }));
+        get().pushToast(
+          exists ? '已从 A4 打印待选卷中移出' : '已加入 A4 打印待选卷',
+          'info',
+        );
+      },
+
+      setSelectedPrintMistakeIds: (ids) => {
+        set({ selectedPrintMistakeIds: Array.from(new Set(ids)) });
+      },
+
+      launchQuizForKnowledgeNode: (node) => {
+        set({
+          pendingQuizTarget: {
+            knowledgeNodeId: node.id,
+            nodeName: node.name,
+            system: node.system,
+            grade: node.grade,
+            module: node.module,
+          },
+          activeTab: 'quiz',
+          isMobileDrawerOpen: false,
+        });
+        get().pushToast(`已锁定检验考点「${node.name}」，即将进入 AI 闯关`, 'info');
+      },
+
+      clearPendingQuizTarget: () => {
+        set({ pendingQuizTarget: null });
+      },
+
+      openProfileModal: () => set({ isProfileModalOpen: true }),
+      closeProfileModal: () => set({ isProfileModalOpen: false }),
+      openAISettings: () => set({ isAISettingsOpen: true, isMobileDrawerOpen: false }),
+      closeAISettings: () => set({ isAISettingsOpen: false }),
+
+      updateAIConfig: (partial) => {
+        set((state) => ({
+          aiConfig: {
+            ...state.aiConfig,
+            ...partial,
+          },
+        }));
+      },
+
+      regenerateWebhookToken: () => {
+        const nextToken = generateToken();
+        set((state) => ({
+          aiConfig: {
+            ...state.aiConfig,
+            webhookToken: nextToken,
+          },
+        }));
+        get().pushToast('已生成新的微信同步 Token', 'info');
+      },
+
+      addInboxItem: (item) => {
+        set((state) => ({
+          inboxItems: [item, ...state.inboxItems],
+        }));
+      },
+
+      addInboxItems: (items) => {
+        const existingIds = new Set(get().inboxItems.map((i) => i.id));
+        const uniqueNew = items.filter((i) => !existingIds.has(i.id));
+        if (uniqueNew.length > 0) {
+          set((state) => ({
+            inboxItems: [...uniqueNew, ...state.inboxItems],
+          }));
+        }
+        return uniqueNew.length;
+      },
+
+      removeInboxItem: (id) => {
+        set((state) => ({
+          inboxItems: state.inboxItems.filter((i) => i.id !== id),
+        }));
+      },
+
+      clearInbox: () => {
+        set({ inboxItems: [] });
+        get().pushToast('已清空待整理队列', 'info');
+      },
+
+      commitOrganizedResults: (newMistakes, newReflections, processedIds) => {
+        const processedSet = new Set(processedIds);
+        const linkedKpIds = new Set(
+          newMistakes
+            .map((m) => m.knowledgeNodeId)
+            .filter((id): id is string => Boolean(id)),
+        );
+        const today = getTodayIsoDate();
+        const starReward = processedIds.length * 5;
+
+        set((state) => ({
+          mistakes: [...newMistakes, ...state.mistakes],
+          selectedPrintMistakeIds: Array.from(
+            new Set([
+              ...newMistakes.map((m) => m.id),
+              ...state.selectedPrintMistakeIds,
+            ]),
+          ),
+          reflections: [...newReflections, ...state.reflections],
+          knowledgeNodes: state.knowledgeNodes.map((node) => {
+            if (linkedKpIds.has(node.id) && node.status === 'unverified') {
+              return {
+                ...node,
+                status: 'need_work' as const,
+                source: 'mistake_linked' as const,
+                updatedAt: today,
+              };
+            }
+            return node;
+          }),
+          inboxItems: state.inboxItems.filter((item) => !processedSet.has(item.id)),
+          userProfile: {
+            ...state.userProfile,
+            stars: state.userProfile.stars + starReward,
+          },
+        }));
+      },
+
+      commitQuizResult: (record, masteredNodeIds, wrongNodeIds, earnedStars) => {
+        const masteredSet = new Set(masteredNodeIds);
+        const wrongSet = new Set(wrongNodeIds);
+        const today = getTodayIsoDate();
+
+        set((state) => ({
+          quizRecords: [record, ...state.quizRecords],
+          knowledgeNodes: state.knowledgeNodes.map((node) => {
+            if (masteredSet.has(node.id)) {
+              return {
+                ...node,
+                status: 'mastered' as const,
+                source: 'quiz_verified' as const,
+                updatedAt: today,
+              };
+            }
+            if (wrongSet.has(node.id) && node.status !== 'mastered') {
+              return {
+                ...node,
+                status: 'need_work' as const,
+                source: 'quiz_verified' as const,
+                updatedAt: today,
+              };
+            }
+            return node;
+          }),
+          userProfile: {
+            ...state.userProfile,
+            stars: state.userProfile.stars + earnedStars,
+          },
+        }));
+      },
+
+      importQuizWrongsToMistakes: (newMistakes) => {
+        if (newMistakes.length === 0) return;
+        set((state) => ({
+          mistakes: [...newMistakes, ...state.mistakes],
+          selectedPrintMistakeIds: Array.from(
+            new Set([
+              ...newMistakes.map((m) => m.id),
+              ...state.selectedPrintMistakeIds,
+            ]),
+          ),
+        }));
+        get().pushToast(
+          `已将 ${newMistakes.length} 道闯关错题收入错题本并加入 A4 打印队列！`,
+          'success',
+        );
+      },
+
+      setMobileDrawerOpen: (open) => set({ isMobileDrawerOpen: open }),
+
+      updateProfile: (partial) => {
+        const prev = get().userProfile;
+        const nextGrade = partial.currentGrade ?? prev.currentGrade;
+        const nextProfile: UserProfile = {
+          ...prev,
+          ...partial,
+          currentGrade: nextGrade,
+          stage: getStageByGrade(nextGrade),
+        };
+
+        const gradeChanged = nextGrade !== prev.currentGrade;
+        set((state) => ({
+          userProfile: nextProfile,
+          selectedTimelineGrade: gradeChanged
+            ? nextGrade
+            : state.selectedTimelineGrade,
+          isProfileModalOpen: false,
+        }));
+
+        get().pushToast(
+          gradeChanged
+            ? `档案已保存！已自动联动时间轴与打印卷头至「${nextProfile.currentGrade}」`
+            : '探险家档案已保存，打印卷头与全局信息已同步！',
+          'success',
+        );
+      },
+
+      pushToast: (message, tone = 'success') => {
+        const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        set((state) => ({
+          toasts: [...state.toasts, { id, message, tone }],
+        }));
+        window.setTimeout(() => {
+          get().dismissToast(id);
+        }, 2800);
+      },
+
+      dismissToast: (id) => {
+        set((state) => ({
+          toasts: state.toasts.filter((t) => t.id !== id),
+        }));
+      },
+
+      resetDemoData: () => {
+        set({
+          ...INITIAL_PERSISTED,
+          selectedTimelineGrade: DEFAULT_PROFILE.currentGrade,
+          selectedKnowledgeSystem: '小学数学-高思',
+          mistakeFilters: { ...DEFAULT_MISTAKE_FILTERS },
+          pendingQuizTarget: null,
+          isProfileModalOpen: false,
+        });
+        get().pushToast('已恢复默认演示档案与种子数据', 'info');
+      },
+    }),
+    {
+      name: 'shiguang-adventure-store-v1',
+      partialize: (state) => ({
+        userProfile: state.userProfile,
+        knowledgeNodes: state.knowledgeNodes,
+        mistakes: state.mistakes,
+        reflections: state.reflections,
+        quizRecords: state.quizRecords,
+        inboxItems: state.inboxItems,
+        selectedPrintMistakeIds: state.selectedPrintMistakeIds,
+        aiConfig: state.aiConfig,
+      }),
+    },
+  ),
+);

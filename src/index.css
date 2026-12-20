@@ -1,0 +1,154 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+@theme {
+  --font-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Inter", system-ui, -apple-system, sans-serif;
+
+  /* PRD 第三节 · Design Tokens */
+  --color-canvas: #FFFDF7;
+  --color-card-border: #F1E8D8;
+
+  /* 主品牌色（冒险蓝） */
+  --color-brand: #3B82F6;
+  --color-brand-dark: #1D4ED8;
+  --color-brand-light: #EFF6FF;
+
+  /* 已掌握（翠绿） */
+  --color-mastered: #10B981;
+  --color-mastered-dark: #059669;
+  --color-mastered-light: #ECFDF5;
+
+  /* 待攻克 / 智慧星（暖橙） */
+  --color-pending: #F59E0B;
+  --color-pending-dark: #D97706;
+  --color-pending-light: #FFFBEB;
+
+  /* 超前探索 / AI 闯关（星耀紫） */
+  --color-advanced: #8B5CF6;
+  --color-advanced-dark: #6D28D9;
+  --color-advanced-light: #F5F3FF;
+
+  /* 错因警示（珊瑚红） */
+  --color-danger: #EF4444;
+  --color-danger-dark: #DC2626;
+  --color-danger-light: #FEF2F2;
+
+  /* 未验证（浅云灰） */
+  --color-unverified: #94A3B8;
+  --color-unverified-dark: #64748B;
+  --color-unverified-light: #F8FAFC;
+}
+
+@layer base {
+  html {
+    background-color: #FFFDF7;
+    color: #1E293B;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: #FFFDF7;
+    color: #1E293B;
+  }
+}
+
+/* 卡片轻弹悬浮 */
+.card-pop {
+  transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.18s ease;
+}
+.card-pop:hover {
+  transform: translateY(-2px);
+}
+
+/* 弹入与视图切换动效 */
+@keyframes popIn {
+  0% { transform: scale(0.92); opacity: 0; }
+  70% { transform: scale(1.02); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+.animate-pop {
+  animation: popIn 0.24s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@keyframes fadeUp {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.animate-fade-up {
+  animation: fadeUp 0.24s ease-out;
+}
+
+/* 自定义温和滚动条 */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: #FFF6E6;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb {
+  background: #E5D4B3;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #D4BC8E;
+}
+
+/* A4 纸质预览容器 */
+.a4-paper {
+  background: #ffffff;
+  border: 1.5px solid #E2E8F0;
+  box-shadow: 0 10px 28px -10px rgba(15, 23, 42, 0.12);
+}
+
+/* 极简省墨打印模式 */
+@page {
+  size: A4 portrait;
+  margin: 14mm 15mm;
+}
+
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  #print-sheet-wrapper {
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .a4-paper {
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  .print-avoid-break {
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  .print-page-break {
+    page-break-before: always;
+    break-before: page;
+  }
+}

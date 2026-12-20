@@ -1,0 +1,273 @@
+import { useState } from 'react';
+import {
+  Sparkles,
+  Trash2,
+  Loader2,
+  CheckCircle2,
+  ArrowRight,
+  MessageCircle,
+  Camera,
+  FileText,
+  Mic,
+} from 'lucide-react';
+import { useAppStore } from '../../store/useAppStore';
+import { organizeInboxBatch, type OrganizeResult } from '../../services/aiEngine';
+import type { InboxItem } from '../../types/schema';
+import { XiaoSiFox } from '../mascot/XiaoSiFox';
+import { TactileButton } from '../ui/TactileButton';
+
+function getChannelBadge(item: InboxItem) {
+  if (item.sourceChannel === 'wechat_agent') {
+    return {
+      icon: MessageCircle,
+      cls: 'bg-mastered-light text-mastered-dark',
+    };
+  }
+  if (item.kind === 'photo' || item.kind === 'screenshot') {
+    return { icon: Camera, cls: 'bg-brand-light text-brand-dark' };
+  }
+  if (item.kind === 'voice') {
+    return { icon: Mic, cls: 'bg-pending-light text-pending-dark' };
+  }
+  return { icon: FileText, cls: 'bg-advanced-light text-advanced-dark' };
+}
+
+export function InboxQueuePanel() {
+  const inboxItems = useAppStore((s) => s.inboxItems);
+  const removeInboxItem = useAppStore((s) => s.removeInboxItem);
+  const clearInbox = useAppStore((s) => s.clearInbox);
+  const userProfile = useAppStore((s) => s.userProfile);
+  const knowledgeNodes = useAppStore((s) => s.knowledgeNodes);
+  const aiConfig = useAppStore((s) => s.aiConfig);
+  const commitOrganizedResults = useAppStore((s) => s.commitOrganizedResults);
+  const setActiveTab = useAppStore((s) => s.setActiveTab);
+  const pushToast = useAppStore((s) => s.pushToast);
+
+  const [organizing, setOrganizing] = useState(false);
+  const [lastReport, setLastReport] = useState<OrganizeResult | null>(null);
+
+  const activeEngineLabel =
+    aiConfig.gemini.enabled && aiConfig.gemini.apiKey.trim()
+      ? `Gemini（${aiConfig.gemini.model}）`
+      : aiConfig.openai.enabled && aiConfig.openai.apiKey.trim()
+        ? `OpenAI（${aiConfig.openai.model}）`
+        : '本地离线智能引擎';
+
+  const handleOrganizeAll = async () => {
+    if (inboxItems.length === 0) return;
+    setOrganizing(true);
+    try {
+      const processedIds = inboxItems.map((i) => i.id);
+      const result = await organizeInboxBatch(
+        inboxItems,
+        { userProfile, knowledgeNodes },
+        aiConfig,
+      );
+      commitOrganizedResults(result.mistakes, result.reflections, processedIds);
+      setLastReport(result);
+      pushToast(
+        `整理完成！新增 ${result.mistakes.length} 道错题、${result.reflections.length} 条杂说（+${processedIds.length * 5} 智慧星）`,
+        'success',
+      );
+    } catch (err) {
+      pushToast(
+        `AI 整理失败：${err instanceof Error ? err.message : '请检查 AI 设置'}`,
+        'danger',
+      );
+    } finally {
+      setOrganizing(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <section className="bg-white rounded-3xl p-5 border-2 border-card-border border-b-4 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm sm:text-base font-black text-slate-800">
+              待 AI 批量整理队列
+            </h2>
+            <span className="px-2.5 py-0.5 rounded-full text-xs font-black bg-pending-light text-pending-dark">
+              {inboxItems.length} 条
+            </span>
+          </div>
+
+          {inboxItems.length > 0 && (
+            <button
+              type="button"
+              onClick={clearInbox}
+              className="text-xs font-bold text-slate-400 hover:text-danger cursor-pointer"
+            >
+              清空
+            </button>
+          )}
+        </div>
+
+        {/* 队列列表 */}
+        {inboxItems.length === 0 ? (
+          <div className="rounded-2xl border-2 border-dashed border-card-border bg-canvas py-10 px-4 text-center space-y-2">
+            <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-pending-light border border-pending/30">
+              <XiaoSiFox size={38} mood="happy" />
+            </div>
+            <div className="text-sm font-black text-slate-700">
+              收集箱空空的，很清爽！
+            </div>
+            <p className="text-xs font-semibold text-slate-400 leading-relaxed">
+              平时发微信给 AI 智能体，或点击左侧「模拟微信智能体推送」体验一键批量归档。
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
+            {inboxItems.map((item) => {
+              const badge = getChannelBadge(item);
+              const Icon = badge.icon;
+              return (
+                <div
+                  key={item.id}
+                  className="rounded-2xl bg-canvas border-2 border-card-border p-3 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={[
+                        'inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-black',
+                        badge.cls,
+                      ].join(' ')}
+                    >
+                      <Icon className="w-3 h-3" />
+                      {item.sourceLabel}
+                    </span>
+
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] font-bold text-slate-400">
+                        {item.createdAt}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="删除该条"
+                        onClick={() => removeInboxItem(item.id)}
+                        className="text-slate-400 hover:text-danger cursor-pointer p-0.5"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {item.imageDataUrl && (
+                    <img
+                      src={item.imageDataUrl}
+                      alt="待整理原卷缩略图"
+                      className="w-full max-h-36 object-contain rounded-xl border border-card-border bg-white"
+                    />
+                  )}
+
+                  <p className="text-xs font-semibold text-slate-700 leading-relaxed break-words">
+                    {item.content}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* 触发 AI 批量整理主按钮 */}
+        <div className="pt-2 border-t-2 border-card-border space-y-2">
+          <div className="text-[11px] font-bold text-slate-500 text-center">
+            当前首选引擎：<strong className="text-brand-dark">{activeEngineLabel}</strong>
+          </div>
+          <TactileButton
+            variant="success"
+            size="lg"
+            fullWidth
+            disabled={inboxItems.length === 0 || organizing}
+            onClick={handleOrganizeAll}
+          >
+            {organizing ? (
+              <>
+                <Loader2 className="w-5 h-5 animate-spin" />
+                小思狐正在调用 AI 批量整理...
+              </>
+            ) : (
+              <>
+                <Sparkles className="w-5 h-5" />
+                AI 一键批量整理归档
+              </>
+            )}
+          </TactileButton>
+        </div>
+      </section>
+
+      {/* AI 整理战报卡片 */}
+      {lastReport && (
+        <section className="bg-white rounded-3xl p-5 border-2 border-mastered/40 border-b-4 space-y-3 animate-pop">
+          <div className="flex items-start gap-2.5">
+            <CheckCircle2 className="w-5 h-5 text-mastered shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <h3 className="text-sm font-black text-slate-800">
+                本轮 AI 批量整理战报
+              </h3>
+              <p className="text-[11px] font-bold text-slate-500 mt-0.5">
+                实际使用：{lastReport.modelName}
+                {lastReport.engineUsed === 'local'
+                  ? '（填入 Gemini Key 可开启真多模态识别）'
+                  : ''}
+              </p>
+            </div>
+          </div>
+
+          {lastReport.fallbackReason && (
+            <div className="rounded-xl bg-pending-light border border-pending/40 px-3 py-2 text-[11px] font-bold text-amber-950">
+              降级提示：{lastReport.fallbackReason}
+            </div>
+          )}
+
+          <div className="grid grid-cols-3 gap-2 text-center">
+            <div className="rounded-2xl bg-brand-light p-2.5">
+              <div className="text-lg font-black text-brand-dark">
+                {lastReport.mistakes.length}
+              </div>
+              <div className="text-[10px] font-extrabold text-brand-dark/80">
+                新增错题
+              </div>
+            </div>
+            <div className="rounded-2xl bg-advanced-light p-2.5">
+              <div className="text-lg font-black text-advanced-dark">
+                {lastReport.mistakes.filter((m) => m.isAdvanced).length}
+              </div>
+              <div className="text-[10px] font-extrabold text-advanced-dark/80">
+                超前识别
+              </div>
+            </div>
+            <div className="rounded-2xl bg-mastered-light p-2.5">
+              <div className="text-lg font-black text-mastered-dark">
+                {lastReport.reflections.length}
+              </div>
+              <div className="text-[10px] font-extrabold text-mastered-dark/80">
+                杂说沉淀
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-2 pt-1">
+            <TactileButton
+              variant="primary"
+              size="sm"
+              className="flex-1 min-h-[40px]"
+              onClick={() => setActiveTab('mistakes')}
+            >
+              查看新入库错题
+              <ArrowRight className="w-3.5 h-3.5" />
+            </TactileButton>
+            <TactileButton
+              variant="surface"
+              size="sm"
+              className="flex-1 min-h-[40px]"
+              onClick={() => setActiveTab('growth')}
+            >
+              核验成长里程
+            </TactileButton>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
