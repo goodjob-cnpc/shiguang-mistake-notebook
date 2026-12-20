@@ -336,31 +336,122 @@ export default {
       return jsonResponse({ items });
     }
 
-    // 5. 外部入口直传（POST /api/inbox，兼容 iOS 快捷指令 / 扣子）
+    // 5. 外部入口直传（POST /api/inbox，兼容 iOS 快捷指令表单/纯文本/JSON/裸 Base64）
     if (pathname === '/api/inbox' && request.method === 'POST') {
       if (!checkSyncAuth(request, url, env)) {
         return jsonResponse({ error: 'Unauthorized' }, 401);
       }
       try {
-        const payload = (await request.json()) as {
-          items?: Partial<StoredInboxItem>[];
-          content?: string;
-          kind?: StoredInboxItem['kind'];
-          sourceLabel?: string;
-          imageDataUrl?: string;
-        };
-        const rawList = Array.isArray(payload.items) ? payload.items : [payload];
         const today = getTodayDateString();
-        const incoming: StoredInboxItem[] = rawList
-          .filter((entry) => Boolean(entry.content?.trim() || entry.imageDataUrl))
-          .map((entry, idx) => ({
-            id: entry.id || `ext_${Date.now()}_${idx}`,
-            kind: entry.kind ?? (entry.imageDataUrl ? 'photo' : 'text'),
-            sourceLabel: entry.sourceLabel?.trim() || '微信快捷同步',
-            content: entry.content?.trim() || '',
-            imageDataUrl: entry.imageDataUrl,
-            createdAt: entry.createdAt || today,
-          }));
+        const contentType = (request.headers.get('Content-Type') ?? '').toLowerCase();
+        let incoming: StoredInboxItem[] = [];
+
+        if (contentType.includes('multipart/form-data')) {
+          const form = await request.formData();
+          const fileField = form.get('file') ?? form.get('image');
+          let imageDataUrl: string | undefined;
+
+          if (fileField && typeof fileField === 'object' && 'arrayBuffer' in fileField) {
+            const blob = fileField as Blob;
+            const buf = await blob.arrayBuffer();
+            if (buf.byteLength > MAX_IMAGE_BYTES) {
+              return jsonResponse(
+                { error: '图片超过 1.5MB，请先在快捷指令里用「调整图像大小」压到 1024px 宽再上传' },
+                413,
+              );
+            }
+            if (buf.byteLength > 0) {
+              imageDataUrl = await arrayBufferToDataUrl(
+                buf,
+                blob.type || 'image/jpeg',
+              );
+            }
+          }
+
+          const rawContent = form.get('content');
+          const rawLabel = form.get('sourceLabel');
+          const rawKind = form.get('kind');
+          const textContent = typeof rawContent === 'string' ? rawContent.trim() : '';
+          const sourceLabel =
+            typeof rawLabel === 'string' && rawLabel.trim()
+              ? rawLabel.trim()
+              : 'iPhone 快捷指令';
+          const kind: StoredInboxItem['kind'] =
+            rawKind === 'photo' ||
+            rawKind === 'screenshot' ||
+            rawKind === 'voice' ||
+            rawKind === 'text'
+              ? rawKind
+              : imageDataUrl
+                ? 'photo'
+                : 'text';
+
+          if (textContent || imageDataUrl) {
+            incoming = [
+              {
+                id: `ext_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                kind,
+                sourceLabel,
+                content:
+                  textContent || '（iPhone 快捷指令传来的试卷图，待 AI 识别题干与公式）',
+                imageDataUrl,
+                createdAt: today,
+              },
+            ];
+          }
+        } else if (contentType.includes('text/plain')) {
+          const text = (await request.text()).trim();
+          if (text) {
+            incoming = [
+              {
+                id: `ext_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                kind: 'text',
+                sourceLabel: 'iPhone 快捷指令',
+                content: text,
+                createdAt: today,
+              },
+            ];
+          }
+        } else {
+          const payload = (await request.json()) as {
+            items?: (Partial<StoredInboxItem> & { imageBase64?: string })[];
+            id?: string;
+            content?: string;
+            kind?: StoredInboxItem['kind'];
+            sourceLabel?: string;
+            imageDataUrl?: string;
+            imageBase64?: string;
+            createdAt?: string;
+          };
+          const rawList = Array.isArray(payload.items) ? payload.items : [payload];
+          incoming = rawList
+            .map((entry, idx) => {
+              let imgUrl = entry.imageDataUrl;
+              if (!imgUrl && entry.imageBase64) {
+                const cleaned = entry.imageBase64.replace(/\s+/g, '');
+                if (cleaned) {
+                  imgUrl = cleaned.startsWith('data:')
+                    ? cleaned
+                    : `data:image/jpeg;base64,${cleaned}`;
+                }
+              }
+              return {
+                id: entry.id || `ext_${Date.now()}_${idx}`,
+                kind: entry.kind ?? (imgUrl ? 'photo' : 'text'),
+                sourceLabel: entry.sourceLabel?.trim() || 'iPhone 快捷指令',
+                content:
+                  entry.content?.trim() ||
+                  (imgUrl ? '（快捷指令传来的试卷图，待 AI 识别题干与公式）' : ''),
+                imageDataUrl: imgUrl,
+                createdAt: entry.createdAt || today,
+              };
+            })
+            .filter((entry) => Boolean(entry.content || entry.imageDataUrl));
+        }
+
+        if (incoming.length === 0) {
+          return jsonResponse({ error: 'Empty payload: provide content or image' }, 400);
+        }
 
         const current = await readInbox(env);
         const existingIds = new Set(current.map((i) => i.id));
@@ -369,7 +460,7 @@ export default {
         await writeInbox(env, next);
         return jsonResponse({ ok: true, added: uniqueNew.length, total: next.length });
       } catch {
-        return jsonResponse({ error: 'Invalid JSON payload' }, 400);
+        return jsonResponse({ error: 'Invalid request payload' }, 400);
       }
     }
 

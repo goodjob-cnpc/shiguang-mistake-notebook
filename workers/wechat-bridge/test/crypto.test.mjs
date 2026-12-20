@@ -8,6 +8,7 @@ import {
   extractEncryptFromXml,
   parseWeComXml,
 } from '../src/crypto.ts';
+import worker from '../src/index.ts';
 
 function encryptForWeCom(encodingAesKey, plainText, corpId) {
   const key = Buffer.from(`${encodingAesKey}=`, 'base64');
@@ -100,4 +101,92 @@ test('extractEncryptFromXml and parseWeComXml handle text, image, and voice XML'
   const parsedVoice = parseWeComXml(voiceXml);
   assert.equal(parsedVoice.msgType, 'voice');
   assert.equal(parsedVoice.recognition, '记得画线段图');
+});
+
+test('Worker /api/inbox handles multipart/form-data, imageBase64, text/plain, GET, and ACK', async () => {
+  const store = new Map();
+  const env = {
+    INBOX_KV: {
+      get: async (k) => store.get(k) ?? null,
+      put: async (k, v) => {
+        store.set(k, v);
+      },
+    },
+    SYNC_TOKEN: 'sg_test_token',
+  };
+  const ctx = { waitUntil: () => {} };
+  const authHeaders = { 'X-Shiguang-Token': 'sg_test_token' };
+
+  // 1. multipart/form-data image upload (iOS Shortcut style)
+  const form = new FormData();
+  form.append('file', new Blob([Buffer.from('fake-jpeg-bytes')], { type: 'image/jpeg' }), 'paper.jpg');
+  form.append('content', '无盖鱼缸题目');
+  form.append('sourceLabel', 'iPhone 快捷指令');
+  let res = await worker.fetch(
+    new Request('https://example.com/api/inbox', {
+      method: 'POST',
+      headers: authHeaders,
+      body: form,
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 200);
+  const r1 = await res.json();
+  assert.equal(r1.added, 1);
+
+  // 2. JSON with raw multiline imageBase64
+  res = await worker.fetch(
+    new Request('https://example.com/api/inbox', {
+      method: 'POST',
+      headers: { ...authHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: 'b64_item_1',
+        imageBase64: 'YWJj\r\nZGVm',
+        content: 'base64 换行测试',
+      }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 200);
+
+  // 3. text/plain quick note
+  res = await worker.fetch(
+    new Request('https://example.com/api/inbox', {
+      method: 'POST',
+      headers: { ...authHeaders, 'Content-Type': 'text/plain' },
+      body: '今天物理终于弄懂并联了',
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 200);
+
+  // 4. GET verify all 3 items
+  res = await worker.fetch(
+    new Request('https://example.com/api/inbox', { headers: authHeaders }),
+    env,
+    ctx,
+  );
+  const list = await res.json();
+  assert.equal(list.items.length, 3);
+  const b64Item = list.items.find((i) => i.id === 'b64_item_1');
+  assert.equal(b64Item.imageDataUrl, 'data:image/jpeg;base64,YWJjZGVm');
+  const formItem = list.items.find((i) => i.content === '无盖鱼缸题目');
+  assert.equal(formItem.imageDataUrl.startsWith('data:image/jpeg;base64,'), true);
+
+  // 5. ACK clears all 3 items
+  res = await worker.fetch(
+    new Request('https://example.com/api/inbox/ack', {
+      method: 'POST',
+      headers: { ...authHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: list.items.map((i) => i.id) }),
+    }),
+    env,
+    ctx,
+  );
+  const ack = await res.json();
+  assert.equal(ack.removed, 3);
+  assert.equal(ack.remaining, 0);
 });
