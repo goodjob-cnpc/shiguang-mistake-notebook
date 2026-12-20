@@ -220,9 +220,10 @@ export function WeChatAgentBridgeCard() {
             <div className="flex gap-1.5">
               <input
                 type="text"
-                readOnly
                 value={aiConfig.webhookToken}
-                className="flex-1 min-w-0 min-h-[40px] rounded-xl border-2 border-card-border bg-white px-2.5 text-[11px] font-mono font-bold text-slate-600"
+                onChange={(e) => updateAIConfig({ webhookToken: e.target.value })}
+                placeholder="粘贴 Worker 的 SYNC_TOKEN"
+                className="flex-1 min-w-0 min-h-[40px] rounded-xl border-2 border-card-border bg-white px-2.5 text-[11px] font-mono font-bold text-slate-600 focus:outline-none focus:border-mastered"
               />
               <button
                 type="button"
