@@ -208,6 +208,23 @@ function generateLocalQuiz(
   return picked;
 }
 
+function extractGeminiText(data: {
+  candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
+}): string {
+  const parts = data.candidates?.[0]?.content?.parts ?? [];
+  const answerText = parts
+    .filter((p) => !p.thought && typeof p.text === 'string')
+    .map((p) => p.text ?? '')
+    .join('')
+    .trim();
+  if (answerText) return answerText;
+  return parts
+    .filter((p) => typeof p.text === 'string')
+    .map((p) => p.text ?? '')
+    .join('')
+    .trim();
+}
+
 /**
  * 三级优先 AI 闯关出题：
  * 1. Google AI Studio (Gemini) -> 2. OpenAI 兼容接口 -> 3. 本地题库引擎
@@ -227,7 +244,7 @@ export async function generateQuizQuestions(
         aiConfig.gemini.baseUrl,
         'https://generativelanguage.googleapis.com/v1beta',
       );
-      const model = aiConfig.gemini.model.trim() || 'gemini-2.5-flash';
+      const model = aiConfig.gemini.model.trim() || 'gemini-3.5-flash-lite';
       const endpoint = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(aiConfig.gemini.apiKey.trim())}`;
       const res = await fetch(endpoint, {
         method: 'POST',
@@ -242,9 +259,9 @@ export async function generateQuizQuestions(
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as {
-        candidates?: { content?: { parts?: { text?: string }[] } }[];
+        candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
       };
-      const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+      const rawText = extractGeminiText(data);
       const parsed = JSON.parse(stripJsonFence(rawText)) as {
         questions?: Record<string, unknown>[];
       };

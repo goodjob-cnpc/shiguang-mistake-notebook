@@ -65,7 +65,7 @@ export const DEFAULT_AI_CONFIG: AIConfig = {
   gemini: {
     enabled: true,
     apiKey: '',
-    model: 'gemini-2.5-flash',
+    model: 'gemini-3.5-flash-lite',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
   },
   openai: {

@@ -233,6 +233,23 @@ function hydratePayload(
   return { mistakes, reflections };
 }
 
+function extractGeminiText(data: {
+  candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
+}): string {
+  const parts = data.candidates?.[0]?.content?.parts ?? [];
+  const answerText = parts
+    .filter((p) => !p.thought && typeof p.text === 'string')
+    .map((p) => p.text ?? '')
+    .join('')
+    .trim();
+  if (answerText) return answerText;
+  return parts
+    .filter((p) => typeof p.text === 'string')
+    .map((p) => p.text ?? '')
+    .join('')
+    .trim();
+}
+
 async function callGeminiOrganize(
   items: InboxItem[],
   ctx: OrganizeContext,
@@ -242,7 +259,7 @@ async function callGeminiOrganize(
     cfg.baseUrl,
     'https://generativelanguage.googleapis.com/v1beta',
   );
-  const model = cfg.model.trim() || 'gemini-2.5-flash';
+  const model = cfg.model.trim() || 'gemini-3.5-flash-lite';
   const endpoint = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cfg.apiKey.trim())}`;
 
   const parts: Record<string, unknown>[] = [
@@ -284,9 +301,9 @@ async function callGeminiOrganize(
   }
 
   const data = (await res.json()) as {
-    candidates?: { content?: { parts?: { text?: string }[] } }[];
+    candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
   };
-  const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
+  const rawText = extractGeminiText(data);
   if (!rawText) throw new Error('Gemini 未返回有效内容');
   const parsed = JSON.parse(stripJsonFence(rawText)) as RawAIPayload;
   return hydratePayload(parsed, items, ctx);
@@ -597,7 +614,7 @@ export async function organizeInboxBatch(
       const result = await callGeminiOrganize(items, ctx, aiConfig.gemini);
       return {
         engineUsed: 'gemini',
-        modelName: aiConfig.gemini.model || 'gemini-2.5-flash',
+        modelName: aiConfig.gemini.model || 'gemini-3.5-flash-lite',
         ...result,
       };
     } catch (err) {
@@ -655,7 +672,7 @@ export async function testGeminiConnection(
     cfg.baseUrl,
     'https://generativelanguage.googleapis.com/v1beta',
   );
-  const model = cfg.model.trim() || 'gemini-2.5-flash';
+  const model = cfg.model.trim() || 'gemini-3.5-flash-lite';
   const endpoint = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cfg.apiKey.trim())}`;
 
   try {
@@ -663,12 +680,23 @@ export async function testGeminiConnection(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: '回复OK' }] }],
-        generationConfig: { maxOutputTokens: 8 },
+        contents: [{ role: 'user', parts: [{ text: 'Reply OK' }] }],
       }),
     });
     if (!res.ok) {
-      return { ok: false, message: `连接失败（HTTP ${res.status}），请检查 Key / 网络 / 模型名` };
+      let detail = '';
+      try {
+        const errJson = (await res.json()) as { error?: { message?: string } };
+        if (errJson.error?.message) {
+          detail = `：${errJson.error.message.slice(0, 80)}`;
+        }
+      } catch {
+        // ignore JSON parse failure
+      }
+      return {
+        ok: false,
+        message: `连接失败（HTTP ${res.status}${detail}）`,
+      };
     }
     return { ok: true, message: `Gemini（${model}）连通成功！` };
   } catch (err) {

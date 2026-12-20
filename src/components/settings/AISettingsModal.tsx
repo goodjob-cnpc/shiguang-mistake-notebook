@@ -19,9 +19,10 @@ import {
 import { TactileButton } from '../ui/TactileButton';
 
 const GEMINI_MODEL_PRESETS = [
-  'gemini-2.5-flash',
-  'gemini-2.0-flash',
-  'gemini-2.5-pro',
+  'gemini-3.5-flash-lite',
+  'gemini-flash-latest',
+  'gemini-3-flash-preview',
+  'gemini-4-hydrogen',
 ];
 
 const OPENAI_MODEL_PRESETS = [
@@ -121,7 +122,7 @@ export function AISettingsModal() {
       gemini: {
         enabled: geminiEnabled,
         apiKey: geminiKey.trim(),
-        model: geminiModel.trim() || 'gemini-2.5-flash',
+        model: geminiModel.trim() || 'gemini-3.5-flash-lite',
         baseUrl:
           geminiBaseUrl.trim() ||
           'https://generativelanguage.googleapis.com/v1beta',
@@ -212,7 +213,7 @@ export function AISettingsModal() {
                   type="password"
                   value={geminiKey}
                   onChange={(e) => setGeminiKey(e.target.value)}
-                  placeholder="AIzaSy..."
+                  placeholder="粘贴 Google AI Studio 密钥（AIzaSy... 或 AQ....）"
                   className="w-full min-h-[42px] rounded-xl border-2 border-card-border bg-white px-3 text-xs font-bold text-slate-800 focus:outline-none focus:border-brand"
                 />
               </div>
