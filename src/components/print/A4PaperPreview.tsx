@@ -30,7 +30,6 @@ export function A4PaperPreview({
   blindspotQuestions,
   includeAnswers,
 }: A4PaperPreviewProps) {
-  const userProfile = useAppStore((s) => s.userProfile);
   const knowledgeNodes = useAppStore((s) => s.knowledgeNodes);
 
   const today = new Date();
@@ -97,32 +96,12 @@ export function A4PaperPreview({
   return (
     <div id="print-sheet-wrapper" className="w-full">
       <div className="a4-paper rounded-3xl p-6 sm:p-10 text-black print:p-0">
-        {/* 极简省墨考卷卷头（自动同步个人档案） */}
+        {/* 极简省墨考卷卷头 */}
         <header className="text-center pb-4 mb-6 border-b-2 border-black">
           <h2 className="text-lg sm:text-xl font-bold tracking-wide text-black">
             {paperTitle.trim() || '拾光 · 周末错题核销与系统检测卷'}
           </h2>
-          <div className="flex flex-wrap justify-center gap-x-5 gap-y-1.5 text-xs text-black mt-3">
-            <span>
-              姓名：
-              <strong className="underline underline-offset-4 px-1">
-                {userProfile.name}
-              </strong>
-            </span>
-            <span>
-              学校：
-              <strong className="underline underline-offset-4 px-1">
-                {userProfile.school}
-              </strong>
-            </span>
-            <span>
-              年级：
-              <strong className="underline underline-offset-4 px-1">
-                {formatGradeDisplay(userProfile.currentGrade)}
-              </strong>
-            </span>
-          </div>
-          <div className="flex flex-wrap justify-center gap-x-6 gap-y-1 text-[11px] text-slate-800 mt-2">
+          <div className="flex flex-wrap justify-center gap-x-6 gap-y-1 text-[11px] text-slate-800 mt-3">
             <span>日期：{formattedDate}</span>
             <span>用时：______ 分钟</span>
             <span>核销完成：______ / {questionCounter - 1} 题</span>
@@ -291,7 +270,7 @@ export function A4PaperPreview({
                     参考答案与分步解析（核对页）
                   </h3>
                   <p className="text-[11px] text-slate-700 mt-1">
-                    {paperTitle.trim() || '拾光 · 周末错题核销与系统检测卷'} · {userProfile.name}
+                    {paperTitle.trim() || '拾光 · 周末错题核销与系统检测卷'}
                   </p>
                 </div>
 
