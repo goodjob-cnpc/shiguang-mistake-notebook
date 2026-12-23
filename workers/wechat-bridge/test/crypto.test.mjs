@@ -823,6 +823,12 @@ function createMockD1(options = {}) {
           const u = users.get(params[0]);
           return u ? { ...u } : null;
         }
+        if (s.startsWith('SELECT id, username, password_hash') && s.includes('WHERE feishu_chat_id = ?')) {
+          for (const u of users.values()) {
+            if (u.feishu_chat_id === params[0]) return { ...u };
+          }
+          return null;
+        }
         if (
           s.startsWith('SELECT id, username, role, display_name, created_at, updated_at FROM users WHERE id = ?')
         ) {
@@ -880,6 +886,12 @@ function createMockD1(options = {}) {
             .filter((r) => r.user_id === params[0])
             .sort((a, b) => b.inserted_at - a.inserted_at)
             .slice(0, params[1] ?? 100);
+          return { results: list };
+        }
+        if (s.startsWith('SELECT id, feishu_chat_id FROM users WHERE feishu_chat_id IS NOT NULL')) {
+          const list = Array.from(users.values())
+            .filter((u) => u.feishu_chat_id && u.feishu_chat_id !== '*')
+            .map((u) => ({ id: u.id, feishu_chat_id: u.feishu_chat_id }));
           return { results: list };
         }
         if (s.startsWith('SELECT id, username, role, display_name, created_at, updated_at FROM users')) {
@@ -958,6 +970,20 @@ function createMockD1(options = {}) {
             u.password_salt = params[1];
             u.token_version = params[2];
             u.updated_at = params[3];
+          }
+        } else if (s.startsWith('UPDATE users SET feishu_chat_id = ?')) {
+          const [chatId, updatedAt, userId] = params;
+          if (chatId && chatId !== '*') {
+            for (const other of users.values()) {
+              if (other.id !== userId && other.feishu_chat_id === chatId) {
+                throw new Error('UNIQUE constraint failed: idx_users_unique_feishu_chat');
+              }
+            }
+          }
+          const u = users.get(userId);
+          if (u) {
+            u.feishu_chat_id = chatId;
+            u.updated_at = updatedAt;
           }
         } else if (s.startsWith('INSERT INTO user_workspaces') && s.includes('ON CONFLICT')) {
           workspaces.set(params[0], {
@@ -1956,4 +1982,333 @@ test('Worker security hardening: >500 mistakes batched without truncation, unifi
   assert.equal(allBak.summary.totalMistakes, 549);
   assert.equal(allBak.summary.totalInboxItems, 1);
   assert.equal(allBak.users.length, 2);
+});
+
+test('Worker multi-group Feishu isolation: per-user pull, per-chat dedup, webhook routing, admin binding, and owner-only /api/feishu/test', async () => {
+  const kvStore = new Map();
+  const mockDb = createMockD1();
+  const pending = [];
+  const env = {
+    INBOX_KV: {
+      get: async (k) => kvStore.get(k) ?? null,
+      put: async (k, v) => {
+        kvStore.set(k, v);
+      },
+    },
+    DB: mockDb,
+    INVITE_CODE: 'SG-GROUP-INVITE-888',
+    SESSION_SECRET: 'group_isolation_hmac_secret',
+    FEISHU_APP_ID: 'cli_group_test',
+    FEISHU_APP_SECRET: 'sec_group_test',
+    FEISHU_VERIFICATION_TOKEN: 'fs_group_verify_tok',
+  };
+  const ctx = { waitUntil: (p) => pending.push(p) };
+
+  const registerUser = async (username, name, ip) => {
+    const r = await worker.fetch(
+      new Request('https://example.com/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip },
+        body: JSON.stringify({
+          username,
+          password: 'GroupStrong123!',
+          inviteCode: 'SG-GROUP-INVITE-888',
+          name,
+          currentGrade: '六年级',
+        }),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(r.status, 201);
+    return r.json();
+  };
+
+  const xixi = await registerUser('xixi', '希希', '30.0.0.1');
+  const xiaomei = await registerUser('xiaomei', '小美', '30.0.0.2');
+  const xiaoshuai = await registerUser('xiaoshuai', '小帅', '30.0.0.3');
+  const unbound = await registerUser('guest4', '访客', '30.0.0.4');
+  assert.equal(xixi.user.role, 'owner');
+  assert.equal(xiaomei.user.role, 'member');
+
+  // 1. /api/feishu/test is owner-only in multi-user mode
+  const originalFetch = globalThis.fetch;
+  const fetchedContainers = [];
+  let listChatsCalls = 0;
+  let totalFeishuCalls = 0;
+  const chatMessages = {
+    oc_xixi_group: [{ message_id: 'om_xixi_1', text: '希希的数学错题' }],
+    oc_mei_group: [{ message_id: 'om_mei_1', text: '小美的英语错题' }],
+    oc_shuai_group: [{ message_id: 'om_shuai_1', text: '小帅的物理错题' }],
+    oc_legacy_group: [{ message_id: 'om_legacy_1', text: '旧群历史消息' }],
+  };
+
+  globalThis.fetch = async (input) => {
+    const reqUrl = String(input);
+    if (reqUrl.includes('open.feishu.cn')) {
+      totalFeishuCalls += 1;
+      if (reqUrl.includes('tenant_access_token')) {
+        return new Response(JSON.stringify({ code: 0, tenant_access_token: 'tok_g' }), {
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (reqUrl.includes('/im/v1/chats?')) {
+        listChatsCalls += 1;
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              items: [
+                { chat_id: 'oc_xixi_group', name: '希希群' },
+                { chat_id: 'oc_mei_group', name: '小美群' },
+                { chat_id: 'oc_shuai_group', name: '小帅群' },
+                { chat_id: 'oc_legacy_group', name: '旧群' },
+              ],
+            },
+          }),
+          { headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (reqUrl.includes('/im/v1/messages?')) {
+        const u = new URL(reqUrl);
+        const cid = u.searchParams.get('container_id');
+        fetchedContainers.push(cid);
+        const msgs = (chatMessages[cid] ?? []).map((m) => ({
+          message_id: m.message_id,
+          msg_type: 'text',
+          sender: { sender_type: 'user' },
+          body: { content: JSON.stringify({ text: m.text }) },
+        }));
+        return new Response(JSON.stringify({ code: 0, data: { items: msgs } }), {
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (reqUrl.includes('/reply')) {
+        return new Response(JSON.stringify({ code: 0 }), {
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+    }
+    throw new Error(`Unexpected fetch: ${reqUrl}`);
+  };
+
+  try {
+    let res = await worker.fetch(
+      new Request('https://example.com/api/feishu/test', {
+        headers: { Authorization: `Bearer ${xiaomei.sessionToken}` },
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(res.status, 403);
+
+    res = await worker.fetch(
+      new Request('https://example.com/api/feishu/test', {
+        headers: { Authorization: `Bearer ${xixi.sessionToken}` },
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).chats.length, 4);
+
+    // 2. Admin binding endpoint: member rejected (403), invalid ID rejected (400), owner binds 3 distinct groups (200), duplicate rejected (409)
+    res = await worker.fetch(
+      new Request('https://example.com/api/admin/users/feishu-chat', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${xiaomei.sessionToken}`,
+        },
+        body: JSON.stringify({ targetUsername: 'xiaomei', feishuChatId: 'oc_mei_group' }),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(res.status, 403);
+
+    res = await worker.fetch(
+      new Request('https://example.com/api/admin/users/feishu-chat', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${xixi.sessionToken}`,
+        },
+        body: JSON.stringify({ targetUsername: 'xiaomei', feishuChatId: 'bad_id' }),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(res.status, 400);
+
+    for (const [username, chatId] of [
+      ['xixi', 'oc_xixi_group'],
+      ['xiaomei', 'oc_mei_group'],
+      ['xiaoshuai', 'oc_shuai_group'],
+    ]) {
+      res = await worker.fetch(
+        new Request('https://example.com/api/admin/users/feishu-chat', {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${xixi.sessionToken}`,
+          },
+          body: JSON.stringify({ targetUsername: username, feishuChatId: chatId }),
+        }),
+        env,
+        ctx,
+      );
+      assert.equal(res.status, 200);
+    }
+
+    res = await worker.fetch(
+      new Request('https://example.com/api/admin/users/feishu-chat', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${xixi.sessionToken}`,
+        },
+        body: JSON.stringify({ targetUsername: 'guest4', feishuChatId: 'oc_mei_group' }),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(res.status, 409);
+
+    // 3. Per-user pull: each bound user pulls strictly their own group, without calling listFeishuBotChats
+    listChatsCalls = 0;
+    fetchedContainers.length = 0;
+    for (const [acc, expectedCid, expectedText] of [
+      [xixi, 'oc_xixi_group', '希希的数学错题'],
+      [xiaomei, 'oc_mei_group', '小美的英语错题'],
+      [xiaoshuai, 'oc_shuai_group', '小帅的物理错题'],
+    ]) {
+      res = await worker.fetch(
+        new Request('https://example.com/api/inbox', {
+          headers: { Authorization: `Bearer ${acc.sessionToken}` },
+        }),
+        env,
+        ctx,
+      );
+      assert.equal(res.status, 200);
+      const data = await res.json();
+      assert.equal(data.feishuSync.enabled, true);
+      assert.equal(data.feishuSync.chatsCount, 1);
+      assert.equal(data.feishuSync.pulledCount, 1);
+      assert.equal(data.items.length, 1);
+      assert.equal(data.items[0].content, expectedText);
+      assert.equal(fetchedContainers[fetchedContainers.length - 1], expectedCid);
+    }
+    assert.equal(listChatsCalls, 0);
+    assert.deepEqual(fetchedContainers, ['oc_xixi_group', 'oc_mei_group', 'oc_shuai_group']);
+
+    // Verify per-chat dedup isolation: re-pulling xiaomei does not duplicate or touch xiaoshuai
+    res = await worker.fetch(
+      new Request('https://example.com/api/inbox', {
+        headers: { Authorization: `Bearer ${xiaomei.sessionToken}` },
+      }),
+      env,
+      ctx,
+    );
+    assert.equal((await res.json()).feishuSync.pulledCount, 0);
+    assert.equal(kvStore.has('feishu_synced_chat_oc_xixi_group'), true);
+    assert.equal(kvStore.has('feishu_synced_chat_oc_mei_group'), true);
+    assert.equal(kvStore.has('feishu_synced_chat_oc_shuai_group'), true);
+
+    // 4. Unbound 4th user triggers 0 Feishu calls and receives 0 items
+    const callsBeforeUnbound = totalFeishuCalls;
+    res = await worker.fetch(
+      new Request('https://example.com/api/inbox', {
+        headers: { Authorization: `Bearer ${unbound.sessionToken}` },
+      }),
+      env,
+      ctx,
+    );
+    const unboundInbox = await res.json();
+    assert.equal(totalFeishuCalls, callsBeforeUnbound);
+    assert.equal(unboundInbox.items.length, 0);
+    assert.equal(unboundInbox.feishuSync.enabled, false);
+
+    // 5. Webhook routes each chat_id to its bound user & ignores unknown chat_id
+    for (const [cid, mid, text] of [
+      ['oc_mei_group', 'om_wh_mei', 'Webhook给小美'],
+      ['oc_shuai_group', 'om_wh_shuai', 'Webhook给小帅'],
+      ['oc_unknown_group', 'om_wh_unk', 'Webhook未知群'],
+    ]) {
+      res = await worker.fetch(
+        new Request('https://example.com/feishu/webhook', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            header: { event_type: 'im.message.receive_v1', token: 'fs_group_verify_tok' },
+            event: {
+              message: {
+                message_id: mid,
+                chat_id: cid,
+                message_type: 'text',
+                content: JSON.stringify({ text }),
+              },
+            },
+          }),
+        }),
+        env,
+        ctx,
+      );
+      assert.equal(res.status, 200);
+    }
+    await Promise.all(pending);
+
+    const checkSkip = async (tok) =>
+      (
+        await (
+          await worker.fetch(
+            new Request('https://example.com/api/inbox?skipFeishu=1', {
+              headers: { Authorization: `Bearer ${tok}` },
+            }),
+            env,
+            ctx,
+          )
+        ).json()
+      ).items.map((i) => i.content);
+
+    const xixiItems = await checkSkip(xixi.sessionToken);
+    const meiItems = await checkSkip(xiaomei.sessionToken);
+    const shuaiItems = await checkSkip(xiaoshuai.sessionToken);
+    const unboundItems = await checkSkip(unbound.sessionToken);
+
+    assert.equal(xixiItems.includes('Webhook给小美'), false);
+    assert.equal(xixiItems.includes('Webhook给小帅'), false);
+    assert.equal(xixiItems.includes('Webhook未知群'), false);
+    assert.equal(meiItems.includes('Webhook给小美'), true);
+    assert.equal(meiItems.includes('Webhook给小帅'), false);
+    assert.equal(shuaiItems.includes('Webhook给小帅'), true);
+    assert.equal(shuaiItems.includes('Webhook给小美'), false);
+    assert.equal(unboundItems.length, 0);
+
+    // 6. Backup exports still exclude feishu_chat_id
+    const selfBak = await (
+      await worker.fetch(
+        new Request('https://example.com/api/backup/export', {
+          headers: { Authorization: `Bearer ${xiaomei.sessionToken}` },
+        }),
+        env,
+        ctx,
+      )
+    ).text();
+    const allBak = await (
+      await worker.fetch(
+        new Request('https://example.com/api/admin/backup/export', {
+          headers: { Authorization: `Bearer ${xixi.sessionToken}` },
+        }),
+        env,
+        ctx,
+      )
+    ).text();
+    assert.equal(selfBak.includes('feishu_chat_id'), false);
+    assert.equal(selfBak.includes('oc_mei_group'), false);
+    assert.equal(allBak.includes('feishu_chat_id'), false);
+    assert.equal(allBak.includes('oc_xixi_group'), false);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

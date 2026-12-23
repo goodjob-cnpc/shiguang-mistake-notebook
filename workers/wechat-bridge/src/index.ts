@@ -17,15 +17,19 @@ import {
   deleteUserInboxItems,
   exportAllUsersBackup,
   exportUserBackup,
+  FeishuChatAlreadyBoundError,
+  findUserByFeishuChatId,
   findUserById,
   findUserByUsername,
   getUserWorkspace,
   insertUserInboxItems,
+  listBoundFeishuChatIds,
   listUsersForAdmin,
   MAX_WORKSPACE_MISTAKES,
   readUserInbox,
   resetRateLimit,
   saveUserWorkspace,
+  updateUserFeishuChatId,
   updateUserPasswordAndBumpVersion,
   UsernameTakenError,
   WorkspaceTooLargeError,
@@ -262,8 +266,11 @@ async function writeInbox(env: Env, items: StoredInboxItem[]): Promise<void> {
   await env.INBOX_KV.put(KV_KEY_INBOX, JSON.stringify(trimmed));
 }
 
-async function readSyncedFeishuIds(env: Env): Promise<string[]> {
-  const raw = await env.INBOX_KV.get(KV_KEY_FEISHU_SYNCED);
+async function readSyncedFeishuIds(
+  env: Env,
+  kvKey = KV_KEY_FEISHU_SYNCED,
+): Promise<string[]> {
+  const raw = await env.INBOX_KV.get(kvKey);
   if (!raw) return [];
   try {
     const parsed = JSON.parse(raw) as unknown;
@@ -275,7 +282,11 @@ async function readSyncedFeishuIds(env: Env): Promise<string[]> {
   }
 }
 
-async function writeSyncedFeishuIds(env: Env, ids: string[]): Promise<void> {
+async function writeSyncedFeishuIds(
+  env: Env,
+  ids: string[],
+  kvKey = KV_KEY_FEISHU_SYNCED,
+): Promise<void> {
   const seen = new Set<string>();
   const unique: string[] = [];
   for (const id of ids) {
@@ -284,7 +295,7 @@ async function writeSyncedFeishuIds(env: Env, ids: string[]): Promise<void> {
     unique.push(id);
     if (unique.length >= MAX_SYNCED_IDS) break;
   }
-  await env.INBOX_KV.put(KV_KEY_FEISHU_SYNCED, JSON.stringify(unique));
+  await env.INBOX_KV.put(kvKey, JSON.stringify(unique));
 }
 
 async function arrayBufferToDataUrl(buf: ArrayBuffer, contentType: string): Promise<string> {
@@ -923,6 +934,72 @@ export default {
       });
     }
 
+    // 1.19b 主账号绑定/解绑用户专属飞书群（PUT /api/admin/users/feishu-chat，仅 owner）
+    if (pathname === '/api/admin/users/feishu-chat' && request.method === 'PUT') {
+      const auth = await verifyApiAuth(request, env);
+      if (!auth.ok || !auth.userId) {
+        return resJson({ error: 'Unauthorized' }, 401);
+      }
+      if (auth.role !== 'owner') {
+        return resJson({ error: '无权执行该操作' }, 403);
+      }
+      if (!env.DB) {
+        return resJson({ error: '服务端尚未绑定 D1 数据库' }, 500);
+      }
+
+      let body: {
+        targetUserId?: string;
+        targetUsername?: string;
+        feishuChatId?: string | null;
+      } = {};
+      try {
+        body = (await request.json()) as typeof body;
+      } catch {
+        return resJson({ error: '请求格式错误' }, 400);
+      }
+
+      const rawChatId =
+        body.feishuChatId === null || body.feishuChatId === undefined
+          ? ''
+          : typeof body.feishuChatId === 'string'
+            ? body.feishuChatId.trim()
+            : '__INVALID__';
+      if (rawChatId && !/^oc_[a-zA-Z0-9_-]{4,100}$/.test(rawChatId)) {
+        return resJson({ error: '飞书群 ID 格式不正确' }, 400);
+      }
+
+      const targetId = typeof body.targetUserId === 'string' ? body.targetUserId.trim() : '';
+      const targetUsername =
+        typeof body.targetUsername === 'string' ? body.targetUsername.trim().toLowerCase() : '';
+      if (!targetId && !targetUsername) {
+        return resJson({ error: '操作无法完成，请检查目标账号或参数' }, 400);
+      }
+
+      const targetRow = targetId
+        ? await findUserById(env.DB, targetId)
+        : await findUserByUsername(env.DB, targetUsername);
+      if (!targetRow) {
+        return resJson({ error: '操作无法完成，请检查目标账号或参数' }, 400);
+      }
+
+      const normalized = rawChatId || null;
+      try {
+        await updateUserFeishuChatId(env.DB, targetRow.id, normalized);
+      } catch (err) {
+        if (err instanceof FeishuChatAlreadyBoundError) {
+          return resJson({ error: err.message }, 409);
+        }
+        throw err;
+      }
+
+      return resJson({
+        ok: true,
+        userId: targetRow.id,
+        username: targetRow.username,
+        feishuChatId: normalized,
+      });
+    }
+
     // 1.2 读取当前用户独立云端工作区（GET /api/workspace）
     if (pathname === '/api/workspace' && request.method === 'GET') {
       const auth = await verifyApiAuth(request, env);
@@ -1130,11 +1207,14 @@ export default {
       }
     }
 
-    // 1.2 飞书主动拉取连通性测试（GET /api/feishu/test）
+    // 1.2 飞书主动拉取连通性测试（GET /api/feishu/test，多用户模式下仅 owner 可调用）
     if (pathname === '/api/feishu/test' && request.method === 'GET') {
       const auth = await verifyApiAuth(request, env);
       if (!auth.ok) {
         return resJson({ error: 'Unauthorized' }, 401);
+      }
+      if (env.DB && auth.userId && auth.role !== 'owner') {
+        return resJson({ error: '无权执行该操作' }, 403);
       }
       if (!env.FEISHU_APP_ID || !env.FEISHU_APP_SECRET) {
         return resJson(
@@ -1168,12 +1248,41 @@ export default {
         if (payload.header?.event_type === 'im.message.receive_v1') {
           ctx.waitUntil(
             (async () => {
-              const { item, messageId } = await parseFeishuMessageEvent(
+              const { item, messageId, chatId } = await parseFeishuMessageEvent(
                 payload,
                 env,
                 getTodayDateString(),
               );
               if (!item) return;
+              if (env.DB) {
+                if (!chatId) return;
+                const targetUser = await findUserByFeishuChatId(env.DB, chatId);
+                if (!targetUser) return;
+                const dedupKey = `feishu_synced_chat_${chatId}`;
+                const perChatIds = await readSyncedFeishuIds(env, dedupKey);
+                const legacyIds =
+                  targetUser.role === 'owner'
+                    ? await readSyncedFeishuIds(env, KV_KEY_FEISHU_SYNCED)
+                    : [];
+                if (
+                  messageId &&
+                  (perChatIds.includes(messageId) || legacyIds.includes(messageId))
+                ) {
+                  return;
+                }
+                const inserted = await insertUserInboxItems(env.DB, targetUser.id, [item]);
+                if (messageId) {
+                  await writeSyncedFeishuIds(env, [messageId, ...perChatIds], dedupKey);
+                }
+                if (inserted > 0) {
+                  await replyFeishuMessage(
+                    messageId,
+                    `小思狐已收到！已存入「${targetUser.display_name || targetUser.username}」的拾光收集箱，打开网页即可自动批改归档。`,
+                    env,
+                  );
+                }
+                return;
+              }
               const current = await readInbox(env);
               if (current.some((x) => x.id === item.id)) return;
               const updated = [item, ...current];
@@ -1285,21 +1394,43 @@ export default {
         pulledCount: 0,
       };
 
-      // 多用户隔离：仅当用户是 owner 或显式绑定了 feishu_chat_id 时才拉取飞书群消息
+      // 多用户隔离：仅当账号显式绑定了 feishu_chat_id 时才拉取其专属飞书群消息
       let canPullFeishu = true;
+      let boundChatId = '';
+      let isOwnerAccount = false;
       if (useD1Inbox) {
         const userRow = await findUserById(env.DB!, auth.userId!);
-        canPullFeishu = Boolean(userRow && (userRow.role === 'owner' || userRow.feishu_chat_id));
+        boundChatId = userRow?.feishu_chat_id?.trim() ?? '';
+        isOwnerAccount = userRow?.role === 'owner';
+        canPullFeishu = Boolean(boundChatId);
       }
 
       const skipFeishu = url.searchParams.get('skipFeishu') === '1';
       if (!skipFeishu && canPullFeishu && env.FEISHU_APP_ID && env.FEISHU_APP_SECRET) {
-        const syncedIds = await readSyncedFeishuIds(env);
-        const syncedSet = new Set(syncedIds);
+        const usePerChatDedup = useD1Inbox && Boolean(boundChatId) && boundChatId !== '*';
+        const dedupKey = usePerChatDedup
+          ? `feishu_synced_chat_${boundChatId}`
+          : KV_KEY_FEISHU_SYNCED;
+        const primarySyncedIds = await readSyncedFeishuIds(env, dedupKey);
+        const legacySyncedIds =
+          usePerChatDedup && isOwnerAccount
+            ? await readSyncedFeishuIds(env, KV_KEY_FEISHU_SYNCED)
+            : [];
+        const syncedSet = new Set([...primarySyncedIds, ...legacySyncedIds]);
+
+        let pullOptions: { targetChatId?: string | null; excludeChatIds?: Set<string> } | undefined;
+        if (usePerChatDedup) {
+          pullOptions = { targetChatId: boundChatId };
+        } else if (useD1Inbox && boundChatId === '*') {
+          const otherBoundIds = await listBoundFeishuChatIds(env.DB!, auth.userId!);
+          pullOptions = { excludeChatIds: new Set(otherBoundIds) };
+        }
+
         const pullResult = await pullFeishuGroupMessages(
           env,
           syncedSet,
           getTodayDateString(),
+          pullOptions,
         );
         feishuSync = {
           enabled: pullResult.enabled,
@@ -1322,7 +1453,11 @@ export default {
           }
         }
         if (pullResult.newSyncedIds.length > 0) {
-          await writeSyncedFeishuIds(env, [...pullResult.newSyncedIds, ...syncedIds]);
+          await writeSyncedFeishuIds(
+            env,
+            [...pullResult.newSyncedIds, ...primarySyncedIds],
+            dedupKey,
+          );
         }
       }
 

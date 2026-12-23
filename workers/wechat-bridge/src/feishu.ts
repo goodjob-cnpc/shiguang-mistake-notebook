@@ -196,6 +196,7 @@ export interface FeishuEventPayload {
     message?: {
       message_id?: string;
       message_type?: string;
+      chat_id?: string;
       content?: string;
     };
   };
@@ -205,26 +206,28 @@ export async function parseFeishuMessageEvent(
   payload: FeishuEventPayload,
   env: FeishuEnv,
   today: string,
-): Promise<{ item: FeishuStoredItem | null; messageId: string }> {
+): Promise<{ item: FeishuStoredItem | null; messageId: string; chatId: string }> {
   const msg = payload.event?.message;
   const messageId = msg?.message_id ?? '';
+  const chatId = msg?.chat_id?.trim() ?? '';
   const messageType = (msg?.message_type ?? '').toLowerCase();
-  if (!messageId || !msg?.content) return { item: null, messageId };
+  if (!messageId || !msg?.content) return { item: null, messageId, chatId };
 
   let parsedContent: Record<string, string> = {};
   try {
     parsedContent = JSON.parse(msg.content) as Record<string, string>;
   } catch {
-    return { item: null, messageId };
+    return { item: null, messageId, chatId };
   }
 
   const itemId = `fs_${messageId}`;
 
   if (messageType === 'text') {
     const text = (parsedContent.text ?? '').trim();
-    if (!text) return { item: null, messageId };
+    if (!text) return { item: null, messageId, chatId };
     return {
       messageId,
+      chatId,
       item: {
         id: itemId,
         kind: 'text',
@@ -249,6 +252,7 @@ export async function parseFeishuMessageEvent(
       : null;
     return {
       messageId,
+      chatId,
       item: {
         id: itemId,
         kind: 'photo',
@@ -278,6 +282,7 @@ export async function parseFeishuMessageEvent(
     const mime = isPdf ? 'application/pdf' : (dl?.mimeType ?? 'application/octet-stream');
     return {
       messageId,
+      chatId,
       item: {
         id: itemId,
         kind: isPdf ? 'pdf' : 'text',
@@ -307,6 +312,7 @@ export async function parseFeishuMessageEvent(
       : null;
     return {
       messageId,
+      chatId,
       item: {
         id: itemId,
         kind: 'audio',
@@ -323,7 +329,7 @@ export async function parseFeishuMessageEvent(
     };
   }
 
-  return { item: null, messageId };
+  return { item: null, messageId, chatId };
 }
 
 interface FeishuRawPostElement {
@@ -392,6 +398,7 @@ export async function pullFeishuGroupMessages(
   env: FeishuEnv,
   syncedIdSet: Set<string>,
   today: string,
+  options?: { targetChatId?: string | null; excludeChatIds?: Set<string> },
 ): Promise<FeishuPullResult> {
   if (!env.FEISHU_APP_ID || !env.FEISHU_APP_SECRET) {
     return {
@@ -416,21 +423,33 @@ export async function pullFeishuGroupMessages(
   }
   const token = tokenRes.token;
 
-  const chatsRes = await listFeishuBotChats(env);
-  if (!chatsRes.ok) {
-    return {
-      enabled: true,
-      chatsCount: 0,
-      pulledCount: 0,
-      items: [],
-      newSyncedIds: [],
-      error: chatsRes.error,
-    };
-  }
+  const explicitChatId = options?.targetChatId?.trim() ?? '';
+  let targetChats: FeishuChatSummary[];
 
-  const targetChats = env.FEISHU_CHAT_ID?.trim()
-    ? chatsRes.chats.filter((c) => c.chat_id === env.FEISHU_CHAT_ID?.trim())
-    : chatsRes.chats.slice(0, MAX_PULL_CHATS);
+  if (explicitChatId && explicitChatId !== '*') {
+    // 严格单群隔离：直接拉取绑定群，不调用 listFeishuBotChats 避免越权或多余请求
+    targetChats = [{ chat_id: explicitChatId, name: '' }];
+  } else {
+    const chatsRes = await listFeishuBotChats(env);
+    if (!chatsRes.ok) {
+      return {
+        enabled: true,
+        chatsCount: 0,
+        pulledCount: 0,
+        items: [],
+        newSyncedIds: [],
+        error: chatsRes.error,
+      };
+    }
+
+    let candidateChats = env.FEISHU_CHAT_ID?.trim()
+      ? chatsRes.chats.filter((c) => c.chat_id === env.FEISHU_CHAT_ID?.trim())
+      : chatsRes.chats;
+    if (options?.excludeChatIds && options.excludeChatIds.size > 0) {
+      candidateChats = candidateChats.filter((c) => !options.excludeChatIds!.has(c.chat_id));
+    }
+    targetChats = candidateChats.slice(0, MAX_PULL_CHATS);
+  }
 
   const items: FeishuStoredItem[] = [];
   const newSyncedIds: string[] = [];

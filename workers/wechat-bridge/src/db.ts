@@ -110,6 +110,14 @@ export class UsernameTakenError extends Error {
   }
 }
 
+export class FeishuChatAlreadyBoundError extends Error {
+  status = 409;
+  constructor(message = '该飞书群已绑定到其他账号，请先解绑后再试') {
+    super(message);
+    this.name = 'FeishuChatAlreadyBoundError';
+  }
+}
+
 export interface RateLimitCheckResult {
   allowed: boolean;
   count: number;
@@ -186,6 +194,64 @@ export async function findUserById(
     .bind(userId)
     .first<DbUserRow>();
   return row ? { ...row, token_version: Number(row.token_version ?? 0) } : null;
+}
+
+export async function findUserByFeishuChatId(
+  db: D1DatabaseLike,
+  chatId: string,
+): Promise<DbUserRow | null> {
+  const trimmed = chatId.trim();
+  if (!trimmed || trimmed === '*') return null;
+  const row = await db
+    .prepare(
+      `SELECT id, username, password_hash, password_salt, role, display_name,
+              feishu_chat_id, wechat_openid, wechat_unionid, token_version,
+              created_at, updated_at
+       FROM users WHERE feishu_chat_id = ? LIMIT 1`,
+    )
+    .bind(trimmed)
+    .first<DbUserRow>();
+  return row ? { ...row, token_version: Number(row.token_version ?? 0) } : null;
+}
+
+export async function listBoundFeishuChatIds(
+  db: D1DatabaseLike,
+  excludeUserId?: string,
+): Promise<string[]> {
+  const res = await db
+    .prepare(
+      `SELECT id, feishu_chat_id FROM users
+       WHERE feishu_chat_id IS NOT NULL AND feishu_chat_id != '' AND feishu_chat_id != '*'`,
+    )
+    .all<{ id: string; feishu_chat_id: string }>();
+  return (res.results ?? [])
+    .filter((row) => (!excludeUserId || row.id !== excludeUserId) && Boolean(row.feishu_chat_id?.trim()))
+    .map((row) => row.feishu_chat_id.trim());
+}
+
+export async function updateUserFeishuChatId(
+  db: D1DatabaseLike,
+  userId: string,
+  feishuChatId: string | null,
+): Promise<{ ok: boolean }> {
+  const normalized = feishuChatId?.trim() || null;
+  const now = Date.now();
+  try {
+    await db
+      .prepare('UPDATE users SET feishu_chat_id = ?, updated_at = ? WHERE id = ?')
+      .bind(normalized, now, userId)
+      .run();
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (
+      msg.includes('idx_users_unique_feishu_chat') ||
+      (msg.toUpperCase().includes('UNIQUE') && msg.includes('feishu_chat_id'))
+    ) {
+      throw new FeishuChatAlreadyBoundError();
+    }
+    throw err;
+  }
 }
 
 export async function listUsersForAdmin(
