@@ -17,6 +17,7 @@ export type Grade =
 export type Gender = 'boy' | 'girl' | 'secret';
 
 export type KnowledgeSystem =
+  | '国家课标教材'
   | '小学数学-高思'
   | '初中数理化'
   | '英语 KET/PET'
@@ -92,8 +93,10 @@ export interface KnowledgeNode {
   id: string;
   system: KnowledgeSystem;
   grade: Grade;
+  subject: Subject;
   module: string;
   name: string;
+  isExtension?: boolean;
   status: KnowledgeStatus;
   source: KnowledgeSource;
   updatedAt: string;

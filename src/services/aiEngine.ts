@@ -158,14 +158,28 @@ function normalizeGradingSource(
 }
 
 function buildSystemPrompt(ctx: OrganizeContext): string {
-  const kpSummary = ctx.knowledgeNodes
-    .map((n) => `${n.id}|${n.system}|${n.grade}|${n.module}|${n.name}`)
+  const curOrder =
+    ALL_GRADES.find((g) => g.grade === ctx.userProfile.currentGrade)?.order ?? 5;
+  const advTopics = ctx.userProfile.advancedTopics ?? [];
+  const filteredNodes = ctx.knowledgeNodes.filter((n) => {
+    const nodeOrder = ALL_GRADES.find((g) => g.grade === n.grade)?.order ?? 5;
+    if (Math.abs(nodeOrder - curOrder) <= 1) return true;
+    return advTopics.some(
+      (topic) =>
+        topic.includes(n.subject) ||
+        n.system.includes(topic) ||
+        n.module.includes(topic),
+    );
+  });
+  const kpSummary = (filteredNodes.length > 0 ? filteredNodes : ctx.knowledgeNodes)
+    .slice(0, 70)
+    .map((n) => `${n.id}|${n.system}|${n.grade}|${n.subject}|${n.module}|${n.name}`)
     .join('\n');
 
   return `你是「拾光 · 全学段冒险成长错题本」的 AI 阅卷批改、二次校验与结构化归档助手。
 学生当前档案：姓名=${ctx.userProfile.name}，当前年级=${ctx.userProfile.currentGrade}（${ctx.userProfile.stage}），超前探索领域=${ctx.userProfile.advancedTopics.join('、') || '无'}。
 
-参考知识底座（格式：id|体系|年级|模块|名称）：
+参考知识底座（格式：id|体系|年级|学科|模块|名称）：
 ${kpSummary}
 
 请将用户提交的多条收集箱原始资料（可能是文字、题干、未批改或已批改的整页试卷照片、PDF 试卷或语音录音/日常感悟）先批改/二次校验，再把真正做错的题目归类整理，严格输出 JSON 对象（不要有多余说明文字），格式如下：

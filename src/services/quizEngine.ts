@@ -88,16 +88,26 @@ function buildQuizPrompt(
   params: QuizGenerateParams,
   ctx: QuizGenerateContext,
 ): string {
-  const relevantNodes = ctx.knowledgeNodes.filter((n) => {
+  const matchesSubject = (nodeSubject: Subject, target: Subject) => {
+    if (target === '英语' || target === '英语 KET/PET') {
+      return nodeSubject === '英语' || nodeSubject === '英语 KET/PET';
+    }
+    return nodeSubject === target;
+  };
+
+  let relevantNodes = ctx.knowledgeNodes.filter((n) => {
     if (params.focusNodeId && n.id === params.focusNodeId) return true;
-    if (params.subject === '英语 KET/PET' || params.subject === '英语') {
-      return n.system === '英语 KET/PET';
-    }
-    if (params.subject === '物理' || params.subject === '化学') {
-      return n.module.includes(params.subject);
-    }
-    return n.system === '小学数学-高思' || n.system === '初中数理化' || n.system === '高中先修';
+    return n.grade === params.targetGrade && matchesSubject(n.subject, params.subject);
   });
+
+  if (relevantNodes.length < 3) {
+    const extra = ctx.knowledgeNodes.filter(
+      (n) =>
+        matchesSubject(n.subject, params.subject) &&
+        !relevantNodes.some((r) => r.id === n.id),
+    );
+    relevantNodes = [...relevantNodes, ...extra].slice(0, 20);
+  }
 
   const strategyDesc =
     params.strategy === 'unverified'

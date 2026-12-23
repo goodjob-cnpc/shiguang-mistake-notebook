@@ -10,6 +10,9 @@ import {
 import { TactileButton } from '../ui/TactileButton';
 
 const TARGET_GRADES: Grade[] = [
+  '一年级',
+  '二年级',
+  '三年级',
   '四年级',
   '五年级',
   '六年级',
@@ -23,10 +26,12 @@ const TARGET_GRADES: Grade[] = [
 
 const SUBJECT_OPTIONS: Subject[] = [
   '数学',
+  '语文',
+  '英语',
+  '英语 KET/PET',
   '物理',
   '化学',
-  '英语 KET/PET',
-  '语文',
+  '科学',
 ];
 
 const COUNT_OPTIONS: (5 | 10 | 15)[] = [5, 10, 15];

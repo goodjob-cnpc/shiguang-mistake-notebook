@@ -1,10 +1,13 @@
 import type {
   KnowledgeNode,
+  KnowledgeSource,
+  KnowledgeStatus,
   Mistake,
   Reflection,
   TimelineStageInfo,
   UserProfile,
 } from '../types/schema';
+import { CURRICULUM_KNOWLEDGE_NODES } from './curriculumNodes';
 
 export const PRESET_ADVANCED_TOPICS: string[] = [
   '初中物理',
@@ -147,49 +150,33 @@ export const TIMELINE_STAGES: TimelineStageInfo[] = [
   },
 ];
 
-/** 四大参考知识底座（覆盖高思 7 大模块 + 初中数理化 + KET/PET + 高中先修） */
-export const SEED_KNOWLEDGE_NODES: KnowledgeNode[] = [
-  // 1. 小学数学-高思（7 大模块：应用题 / 计数 / 数字谜 / 数论 / 计算 / 组合 / 几何）
-  { id: 'gs_5_app_01', system: '小学数学-高思', grade: '五年级', module: '应用题', name: '工程问题', status: 'unverified', source: 'seed', updatedAt: '2026-12-15' },
-  { id: 'gs_5_app_02', system: '小学数学-高思', grade: '五年级', module: '应用题', name: '行程相遇与追及', status: 'mastered', source: 'quiz_verified', updatedAt: '2026-12-16' },
-  { id: 'gs_5_cnt_01', system: '小学数学-高思', grade: '五年级', module: '计数', name: '包含与排除（容斥原理）', status: 'mastered', source: 'manual', updatedAt: '2026-12-14' },
-  { id: 'gs_5_cnt_02', system: '小学数学-高思', grade: '五年级', module: '计数', name: '排列与组合基础', status: 'unverified', source: 'seed', updatedAt: '2026-12-15' },
-  { id: 'gs_5_puz_01', system: '小学数学-高思', grade: '五年级', module: '数字谜', name: '竖式数字谜综合', status: 'unverified', source: 'seed', updatedAt: '2026-12-15' },
-  { id: 'gs_5_num_01', system: '小学数学-高思', grade: '五年级', module: '数论', name: '整除特征（2/3/5/9）', status: 'unverified', source: 'seed', updatedAt: '2026-12-15' },
-  { id: 'gs_5_num_02', system: '小学数学-高思', grade: '五年级', module: '数论', name: '因数与倍数', status: 'mastered', source: 'quiz_verified', updatedAt: '2026-12-17' },
-  { id: 'gs_5_cal_01', system: '小学数学-高思', grade: '五年级', module: '计算', name: '分数简便计算与去括号', status: 'need_work', source: 'mistake_linked', updatedAt: '2026-12-18' },
-  { id: 'gs_5_cal_02', system: '小学数学-高思', grade: '五年级', module: '计算', name: '裂项相消初步', status: 'unverified', source: 'seed', updatedAt: '2026-12-15' },
-  { id: 'gs_5_cmb_01', system: '小学数学-高思', grade: '五年级', module: '组合', name: '抽屉原理（最不利原则）', status: 'unverified', source: 'seed', updatedAt: '2026-12-15' },
-  { id: 'gs_5_geo_01', system: '小学数学-高思', grade: '五年级', module: '几何', name: '直线形计算（梯形与组合图形）', status: 'need_work', source: 'mistake_linked', updatedAt: '2026-12-18' },
-  { id: 'gs_5_geo_02', system: '小学数学-高思', grade: '五年级', module: '几何', name: '几何计数与线段数法', status: 'unverified', source: 'seed', updatedAt: '2026-12-15' },
+const DEMO_NODE_OVERRIDES: Record<
+  string,
+  { status: KnowledgeStatus; source: KnowledgeSource; updatedAt: string }
+> = {
+  gs_5_app_02: { status: 'mastered', source: 'quiz_verified', updatedAt: '2026-12-16' },
+  gs_5_cnt_01: { status: 'mastered', source: 'manual', updatedAt: '2026-12-14' },
+  gs_5_num_02: { status: 'mastered', source: 'quiz_verified', updatedAt: '2026-12-17' },
+  gs_5_cal_01: { status: 'need_work', source: 'mistake_linked', updatedAt: '2026-12-18' },
+  gs_5_geo_01: { status: 'need_work', source: 'mistake_linked', updatedAt: '2026-12-18' },
+  mid_phy_01: { status: 'need_work', source: 'mistake_linked', updatedAt: '2026-12-18' },
+  mid_phy_02: { status: 'mastered', source: 'quiz_verified', updatedAt: '2026-12-16' },
+  mid_che_01: { status: 'need_work', source: 'mistake_linked', updatedAt: '2026-12-18' },
+  mid_mat_01: { status: 'mastered', source: 'manual', updatedAt: '2026-12-12' },
+  eng_ket_01: { status: 'mastered', source: 'quiz_verified', updatedAt: '2026-12-16' },
+  eng_pet_01: { status: 'need_work', source: 'mistake_linked', updatedAt: '2026-12-18' },
+};
 
-  // 2. 初中数理化
-  { id: 'mid_phy_01', system: '初中数理化', grade: '初一', module: '初中物理', name: '光的反射与折射规律', status: 'need_work', source: 'mistake_linked', updatedAt: '2026-12-18' },
-  { id: 'mid_phy_02', system: '初中数理化', grade: '初一', module: '初中物理', name: '声音的产生与传播', status: 'mastered', source: 'quiz_verified', updatedAt: '2026-12-16' },
-  { id: 'mid_phy_03', system: '初中数理化', grade: '初二', module: '初中物理', name: '密度与压强基础', status: 'unverified', source: 'seed', updatedAt: '2026-12-15' },
-  { id: 'mid_phy_04', system: '初中数理化', grade: '初二', module: '初中物理', name: '串联与并联电路识别', status: 'unverified', source: 'seed', updatedAt: '2026-12-15' },
-  { id: 'mid_che_01', system: '初中数理化', grade: '初三', module: '初中化学', name: '物理变化与化学变化', status: 'need_work', source: 'mistake_linked', updatedAt: '2026-12-18' },
-  { id: 'mid_che_02', system: '初中数理化', grade: '初三', module: '初中化学', name: '空气成分与氧气性质', status: 'unverified', source: 'seed', updatedAt: '2026-12-15' },
-  { id: 'mid_che_03', system: '初中数理化', grade: '初三', module: '初中化学', name: '常见元素符号与化合价', status: 'unverified', source: 'seed', updatedAt: '2026-12-15' },
-  { id: 'mid_mat_01', system: '初中数理化', grade: '初一', module: '初中数学', name: '有理数与绝对值', status: 'mastered', source: 'manual', updatedAt: '2026-12-12' },
-  { id: 'mid_mat_02', system: '初中数理化', grade: '初一', module: '初中数学', name: '一元一次方程解法', status: 'unverified', source: 'seed', updatedAt: '2026-12-15' },
-
-  // 3. 英语 KET/PET
-  { id: 'eng_ket_01', system: '英语 KET/PET', grade: '五年级', module: 'KET 核心', name: '一般过去时与现在完成时', status: 'mastered', source: 'quiz_verified', updatedAt: '2026-12-16' },
-  { id: 'eng_ket_02', system: '英语 KET/PET', grade: '五年级', module: 'KET 核心', name: '高频介词与固定搭配', status: 'unverified', source: 'seed', updatedAt: '2026-12-15' },
-  { id: 'eng_pet_01', system: '英语 KET/PET', grade: '六年级', module: 'PET 进阶', name: 'PET 语境词汇辨析', status: 'need_work', source: 'mistake_linked', updatedAt: '2026-12-18' },
-  { id: 'eng_pet_02', system: '英语 KET/PET', grade: '初一', module: 'PET 进阶', name: 'If 条件句与定语从句', status: 'unverified', source: 'seed', updatedAt: '2026-12-15' },
-  { id: 'eng_pet_03', system: '英语 KET/PET', grade: '初一', module: 'PET 进阶', name: 'PET 阅读细节定位', status: 'unverified', source: 'seed', updatedAt: '2026-12-15' },
-
-  // 4. 高中先修
-  { id: 'high_mat_01', system: '高中先修', grade: '高一', module: '高中数学', name: '集合与常用逻辑用语', status: 'unverified', source: 'seed', updatedAt: '2026-12-15' },
-  { id: 'high_mat_02', system: '高中先修', grade: '高一', module: '高中数学', name: '基本不等式求最值', status: 'unverified', source: 'seed', updatedAt: '2026-12-15' },
-  { id: 'high_phy_01', system: '高中先修', grade: '高一', module: '高中物理', name: '匀变速直线运动规律', status: 'unverified', source: 'seed', updatedAt: '2026-12-15' },
-  { id: 'high_che_01', system: '高中先修', grade: '高一', module: '高中化学', name: '物质的量与摩尔概念', status: 'unverified', source: 'seed', updatedAt: '2026-12-15' },
-];
+/** 全学段细化参考知识底座（仅演示模式带示例进度） */
+export const SEED_KNOWLEDGE_NODES: KnowledgeNode[] = CURRICULUM_KNOWLEDGE_NODES.map(
+  (node) => {
+    const ov = DEMO_NODE_OVERRIDES[node.id];
+    return ov ? { ...node, ...ov } : { ...node };
+  },
+);
 
 /** 正式上线纯净知识底座（所有节点初始均为未验证，零假进度） */
-export const CLEAN_KNOWLEDGE_NODES: KnowledgeNode[] = SEED_KNOWLEDGE_NODES.map(
+export const CLEAN_KNOWLEDGE_NODES: KnowledgeNode[] = CURRICULUM_KNOWLEDGE_NODES.map(
   (node) => ({
     ...node,
     status: 'unverified',

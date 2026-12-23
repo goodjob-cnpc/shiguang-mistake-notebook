@@ -70,7 +70,8 @@ export function QuizView() {
     if (!pendingQuizTarget) return;
     setTargetGrade(pendingQuizTarget.grade);
     setSubject(
-      inferSubjectFromModule(pendingQuizTarget.system, pendingQuizTarget.module),
+      pendingQuizTarget.subject ??
+        inferSubjectFromModule(pendingQuizTarget.system, pendingQuizTarget.module),
     );
     setPhase('config');
   }, [pendingQuizTarget]);

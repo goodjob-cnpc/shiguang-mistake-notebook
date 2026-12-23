@@ -94,7 +94,7 @@ export function KnowledgeNodeModal({ node, onClose }: KnowledgeNodeModalProps) {
                   {statusMeta.label}
                 </span>
                 <span className="text-[11px] font-bold text-slate-400">
-                  {formatGradeDisplay(node.grade)} · {node.module}
+                  {formatGradeDisplay(node.grade)} · {node.subject} · {node.module}
                 </span>
               </div>
               <h3
@@ -122,7 +122,7 @@ export function KnowledgeNodeModal({ node, onClose }: KnowledgeNodeModalProps) {
             {statusMeta.desc}
           </p>
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-slate-400 pt-1">
-            <span>所属底座：{node.system}</span>
+            <span>所属体系：{node.system}{node.isExtension ? '（拓展专题）' : ''}</span>
             <span>来源：{SOURCE_LABEL[node.source]} · 更新于 {node.updatedAt}</span>
           </div>
         </div>

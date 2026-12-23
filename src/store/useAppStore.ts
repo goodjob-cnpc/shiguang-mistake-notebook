@@ -25,6 +25,7 @@ import {
   type OrganizeReport,
   type QuizRecord,
   type Reflection,
+  type Subject,
   type UserProfile,
 } from '../types/schema';
 
@@ -50,6 +51,7 @@ export interface QuizTarget {
   nodeName: string;
   system: KnowledgeSystem;
   grade: Grade;
+  subject: Subject;
   module: string;
 }
 
@@ -523,6 +525,7 @@ export const useAppStore = create<AppState>()(
             nodeName: node.name,
             system: node.system,
             grade: node.grade,
+            subject: node.subject,
             module: node.module,
           },
           activeTab: 'quiz',
