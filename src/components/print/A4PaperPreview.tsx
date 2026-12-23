@@ -1,13 +1,21 @@
 import { useAppStore } from '../../store/useAppStore';
 import { formatGradeDisplay, type Mistake } from '../../types/schema';
 import type { BlindspotQuestion } from '../../data/blindspotBank';
+import type {
+  PaperRatioConfig,
+  PaperSubjectFilter,
+  PaperVariantItem,
+} from '../../services/paperAssembly';
 import { MathText } from '../ui/MathText';
 import { MistakeDiagram } from '../mistakes/MistakeDiagram';
 import { XiaoSiFox } from '../mascot/XiaoSiFox';
 
 interface A4PaperPreviewProps {
   paperTitle: string;
+  subjectFilter: PaperSubjectFilter;
+  actualPercentages: PaperRatioConfig;
   selectedMistakes: Mistake[];
+  variantItems: PaperVariantItem[];
   includeVariants: boolean;
   includeBlindspot: boolean;
   blindspotQuestions: BlindspotQuestion[];
@@ -24,7 +32,10 @@ interface AnswerEntry {
 
 export function A4PaperPreview({
   paperTitle,
+  subjectFilter,
+  actualPercentages,
   selectedMistakes,
+  variantItems,
   includeVariants,
   includeBlindspot,
   blindspotQuestions,
@@ -35,21 +46,12 @@ export function A4PaperPreview({
   const today = new Date();
   const formattedDate = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
 
-  const variantItems = includeVariants
-    ? selectedMistakes.flatMap((m) =>
-        m.variants.map((v, idx) => ({
-          key: `${m.id}_v_${idx}`,
-          mistake: m,
-          variant: v,
-        })),
-      )
-    : [];
-
+  const activeVariants = includeVariants ? variantItems : [];
   const activeBlindspots = includeBlindspot ? blindspotQuestions : [];
 
   const hasAnyQuestion =
     selectedMistakes.length > 0 ||
-    variantItems.length > 0 ||
+    activeVariants.length > 0 ||
     activeBlindspots.length > 0;
 
   let questionCounter = 1;
@@ -70,7 +72,7 @@ export function A4PaperPreview({
     return { num, mistake: m, linkedNodeName };
   });
 
-  const numberedVariants = variantItems.map((item) => {
+  const numberedVariants = activeVariants.map((item) => {
     const num = questionCounter++;
     answerEntries.push({
       label: `第 ${num} 题（${item.variant.type}）`,
@@ -85,7 +87,7 @@ export function A4PaperPreview({
     const num = questionCounter++;
     answerEntries.push({
       label: `第 ${num} 题（底座补盲）`,
-      meta: `${q.system} · ${q.topic}`,
+      meta: `${q.subject} · ${q.topic}`,
       answer: q.answer,
       steps: q.analysis,
       mnemonic: q.mnemonic,
@@ -93,18 +95,27 @@ export function A4PaperPreview({
     return { num, question: q };
   });
 
+  const subjectDisplay = subjectFilter === '全部' ? '全学科综合' : subjectFilter;
+  const totalQuestions = questionCounter - 1;
+
   return (
     <div id="print-sheet-wrapper" className="w-full">
       <div className="a4-paper rounded-3xl p-6 sm:p-10 text-black print:p-0">
-        {/* 极简省墨考卷卷头 */}
+        {/* 极简省墨考卷卷头（不含任何个人隐私信息） */}
         <header className="text-center pb-4 mb-6 border-b-2 border-black">
           <h2 className="text-lg sm:text-xl font-bold tracking-wide text-black">
             {paperTitle.trim() || '拾光 · 周末错题核销与系统检测卷'}
           </h2>
-          <div className="flex flex-wrap justify-center gap-x-6 gap-y-1 text-[11px] text-slate-800 mt-3">
+          <div className="flex flex-wrap justify-center gap-x-5 gap-y-1 text-[11px] text-slate-800 mt-2.5">
+            <span>学科：{subjectDisplay}</span>
+            <span>
+              配比：原题 {actualPercentages.original}% · 变式 {actualPercentages.variant}% · 补盲 {actualPercentages.blindspot}%
+            </span>
+          </div>
+          <div className="flex flex-wrap justify-center gap-x-6 gap-y-1 text-[11px] text-slate-800 mt-1.5">
             <span>日期：{formattedDate}</span>
             <span>用时：______ 分钟</span>
-            <span>核销完成：______ / {questionCounter - 1} 题</span>
+            <span>核销完成：______ / {totalQuestions} 题</span>
           </div>
         </header>
 
@@ -117,7 +128,7 @@ export function A4PaperPreview({
               当前试卷还是空的
             </div>
             <p className="text-xs text-slate-500">
-              请在左侧勾选需要重做的错题、开启底座补盲题，或点击「一键按黄金配比智能组卷」。
+              请在左侧选择学科、设置比例后点击「智能组卷」，或手动勾选原题 / 开启底座补盲题。
             </p>
           </div>
         ) : (
@@ -234,7 +245,7 @@ export function A4PaperPreview({
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-black mb-1.5">
                         <span className="font-bold">
-                          第 {num} 题 · [{question.system}] {question.topic}
+                          第 {num} 题 · [{question.subject}] {question.topic}
                         </span>
                         <span className="text-[11px] shrink-0">
                           □ 首次验证通过
@@ -248,7 +259,9 @@ export function A4PaperPreview({
                       {question.options && question.options.length > 0 && (
                         <div className="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-1 text-xs text-black">
                           {question.options.map((opt) => (
-                            <span key={opt}>{opt}</span>
+                            <span key={opt}>
+                              <MathText text={opt} />
+                            </span>
                           ))}
                         </div>
                       )}
@@ -270,7 +283,7 @@ export function A4PaperPreview({
                     参考答案与分步解析（核对页）
                   </h3>
                   <p className="text-[11px] text-slate-700 mt-1">
-                    {paperTitle.trim() || '拾光 · 周末错题核销与系统检测卷'}
+                    {paperTitle.trim() || '拾光 · 周末错题核销与系统检测卷'} · {subjectDisplay}
                   </p>
                 </div>
 

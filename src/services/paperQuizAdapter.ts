@@ -6,6 +6,7 @@ import type {
   Subject,
 } from '../types/schema';
 import type { BlindspotQuestion } from '../data/blindspotBank';
+import type { PaperVariantItem } from './paperAssembly';
 import type { QuizGradeReport } from './quizEngine';
 
 export interface PaperQuestionOrigin {
@@ -16,6 +17,7 @@ export interface PaperQuestionOrigin {
 export interface BuildPaperQuizParams {
   selectedMistakes: Mistake[];
   includeVariants: boolean;
+  explicitVariantItems?: PaperVariantItem[];
   blindspotQuestions: BlindspotQuestion[];
   knowledgeNodes: KnowledgeNode[];
 }
@@ -219,6 +221,7 @@ function resolveNodeName(
 export function buildPaperQuiz({
   selectedMistakes,
   includeVariants,
+  explicitVariantItems,
   blindspotQuestions,
   knowledgeNodes,
 }: BuildPaperQuizParams): BuildPaperQuizResult {
@@ -260,34 +263,41 @@ export function buildPaperQuiz({
     originMap[qId] = { section: 'original', sourceMistakeId: m.id };
   });
 
-  // 二、同源变式区
+  // 二、同源变式区（优先使用组卷引擎精确选出的变式顺序，保障与 A4 纸质卷 100% 一致）
   if (includeVariants) {
-    selectedMistakes.forEach((m) => {
-      m.variants.forEach((v, vIdx) => {
-        const parsed = parseChoiceOrJudgeQuestion(v.question, v.answer);
-        const qId = `pq_var_${m.id}_${vIdx}`;
-        const nodeName = resolveNodeName(
-          m.knowledgeNodeId,
-          `${m.subject} · ${v.type}`,
-          nodeNameMap,
-        );
+    const resolvedVariants: PaperVariantItem[] =
+      explicitVariantItems ??
+      selectedMistakes.flatMap((m) =>
+        m.variants.map((variant, vIdx) => ({
+          key: `${m.id}_${vIdx}`,
+          mistake: m,
+          variant,
+        })),
+      );
+    resolvedVariants.forEach(({ mistake: m, variant: v }, vIdx) => {
+      const parsed = parseChoiceOrJudgeQuestion(v.question, v.answer);
+      const qId = `pq_var_${m.id}_${vIdx}`;
+      const nodeName = resolveNodeName(
+        m.knowledgeNodeId,
+        `${m.subject} · ${v.type}`,
+        nodeNameMap,
+      );
 
-        questions.push({
-          id: qId,
-          type: parsed.type,
-          grade: m.grade,
-          subject: m.subject,
-          knowledgeNodeId: m.knowledgeNodeId,
-          knowledgeNodeName: `${nodeName}（${v.type}）`,
-          questionText: parsed.questionText,
-          options: parsed.options,
-          answer: parsed.answer,
-          acceptableAnswers: parsed.acceptableAnswers,
-          analysis: v.analysis || '结合原题口诀举一反三检验。',
-          mnemonic: m.mnemonic || '变式题抓住核心规律，不死记硬背数字。',
-        });
-        originMap[qId] = { section: 'variant', sourceMistakeId: m.id };
+      questions.push({
+        id: qId,
+        type: parsed.type,
+        grade: m.grade,
+        subject: m.subject,
+        knowledgeNodeId: m.knowledgeNodeId,
+        knowledgeNodeName: `${nodeName}（${v.type}）`,
+        questionText: parsed.questionText,
+        options: parsed.options,
+        answer: parsed.answer,
+        acceptableAnswers: parsed.acceptableAnswers,
+        analysis: v.analysis || '结合原题口诀举一反三检验。',
+        mnemonic: m.mnemonic || '变式题抓住核心规律，不死记硬背数字。',
       });
+      originMap[qId] = { section: 'variant', sourceMistakeId: m.id };
     });
   }
 
