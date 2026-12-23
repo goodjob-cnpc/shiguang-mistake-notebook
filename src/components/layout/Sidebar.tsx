@@ -8,6 +8,7 @@ import {
   Pencil,
   School,
   LogOut,
+  KeyRound,
   Cloud,
   Loader2,
   X,
@@ -41,6 +42,7 @@ export function Sidebar() {
   const openProfileModal = useAppStore((s) => s.openProfileModal);
   const authUser = useAppStore((s) => s.authUser);
   const cloudSyncStatus = useAppStore((s) => s.cloudSyncStatus);
+  const openSecurityModal = useAppStore((s) => s.openSecurityModal);
   const logoutAccount = useAppStore((s) => s.logoutAccount);
   const isMobileDrawerOpen = useAppStore((s) => s.isMobileDrawerOpen);
   const setMobileDrawerOpen = useAppStore((s) => s.setMobileDrawerOpen);
@@ -245,14 +247,24 @@ export function Sidebar() {
                 {syncBadge.label}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => logoutAccount()}
-              className="w-full min-h-[34px] px-2.5 rounded-xl bg-white border border-card-border hover:border-danger/40 hover:text-danger text-[11px] font-extrabold text-slate-600 inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              切换账号 / 退出
-            </button>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={openSecurityModal}
+                className="min-h-[34px] px-2 rounded-xl bg-white border border-card-border hover:border-brand/50 hover:text-brand-dark text-[11px] font-extrabold text-slate-600 inline-flex items-center justify-center gap-1 transition cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                改密安全
+              </button>
+              <button
+                type="button"
+                onClick={() => logoutAccount()}
+                className="min-h-[34px] px-2 rounded-xl bg-white border border-card-border hover:border-danger/40 hover:text-danger text-[11px] font-extrabold text-slate-600 inline-flex items-center justify-center gap-1 transition cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                切换退出
+              </button>
+            </div>
           </div>
 
           <div className="p-3.5 rounded-3xl bg-brand-light/70 border-2 border-brand/20">

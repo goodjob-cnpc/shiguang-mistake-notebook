@@ -180,9 +180,55 @@ export async function verifyPassword(
   return timingSafeEqualStr(hash, expectedHash);
 }
 
+const WEAK_COMMON_PASSWORDS = new Set([
+  '12345678',
+  '123456789',
+  '1234567890',
+  '87654321',
+  'password',
+  'password1',
+  'password123',
+  'qwerty123',
+  'abc12345',
+  'a1234567',
+  '11111111',
+  '00000000',
+  'shiguang123',
+]);
+
+export function validatePasswordStrength(password: string): {
+  ok: boolean;
+  error?: string;
+} {
+  if (typeof password !== 'string' || password.length < 8) {
+    return { ok: false, error: '新密码长度至少需要 8 位' };
+  }
+  if (password.length > 72) {
+    return { ok: false, error: '新密码长度不能超过 72 位' };
+  }
+  if (/^(.)\1+$/.test(password)) {
+    return { ok: false, error: '新密码不能全部是同一个字符' };
+  }
+  if (WEAK_COMMON_PASSWORDS.has(password.toLowerCase())) {
+    return { ok: false, error: '新密码过于常见，请换一个更复杂的组合' };
+  }
+  let classes = 0;
+  if (/[a-z]/.test(password)) classes += 1;
+  if (/[A-Z]/.test(password)) classes += 1;
+  if (/[0-9]/.test(password)) classes += 1;
+  if (/[^a-zA-Z0-9\s]/.test(password)) classes += 1;
+  if (classes < 2) {
+    return {
+      ok: false,
+      error: '新密码需至少包含大写字母、小写字母、数字、符号中的 2 种',
+    };
+  }
+  return { ok: true };
+}
+
 export async function signUserSessionToken(
   secret: string,
-  user: { id: string; username: string; role: 'owner' | 'member' },
+  user: { id: string; username: string; role: 'owner' | 'member'; tokenVersion?: number },
   ttlSeconds = 7 * 24 * 3600,
 ): Promise<{ token: string; expiresAt: number }> {
   const nowMs = Date.now();
@@ -192,6 +238,7 @@ export async function signUserSessionToken(
     uid: user.id,
     usr: user.username,
     role: user.role,
+    tv: typeof user.tokenVersion === 'number' ? user.tokenVersion : 0,
     iat: nowMs,
     exp: expiresAt,
   });
@@ -212,6 +259,7 @@ export async function verifyUserSessionToken(
   userId?: string;
   username?: string;
   role?: 'owner' | 'member';
+  tokenVersion?: number;
   expiresAt?: number;
 }> {
   if (!token || !secret || !token.startsWith('sgs2.')) {
@@ -237,6 +285,7 @@ export async function verifyUserSessionToken(
       uid?: string;
       usr?: string;
       role?: string;
+      tv?: number;
       exp?: number;
     };
     if (
@@ -251,11 +300,13 @@ export async function verifyUserSessionToken(
       return { valid: false };
     }
     const role: 'owner' | 'member' = payload.role === 'owner' ? 'owner' : 'member';
+    const tokenVersion = typeof payload.tv === 'number' ? payload.tv : 0;
     return {
       valid: true,
       userId: payload.uid,
       username: payload.usr,
       role,
+      tokenVersion,
       expiresAt: payload.exp,
     };
   } catch {

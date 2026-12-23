@@ -5,6 +5,7 @@ import { Sidebar } from './Sidebar';
 import { MobileHeader } from './MobileHeader';
 import { MobileBottomNav } from './MobileBottomNav';
 import { ProfileModal } from '../profile/ProfileModal';
+import { AccountSecurityModal } from '../auth/AccountSecurityModal';
 import { ToastContainer } from '../ui/ToastContainer';
 
 interface AppShellProps {
@@ -19,6 +20,7 @@ export function AppShell({ children }: AppShellProps) {
     <div className="min-h-screen flex flex-col bg-canvas text-slate-800 print:block print:bg-white print:min-h-0">
       <ToastContainer />
       <ProfileModal />
+      <AccountSecurityModal />
 
       <div className="flex-1 flex min-w-0 print:block">
         <Sidebar />

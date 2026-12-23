@@ -150,6 +150,132 @@ export async function fetchCloudWorkspace(token: string): Promise<CloudWorkspace
   return data.workspace;
 }
 
+export interface AdminUserSummary {
+  id: string;
+  username: string;
+  role: 'owner' | 'member';
+  displayName: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+const WEAK_COMMON_PASSWORDS = new Set([
+  '12345678',
+  '123456789',
+  '1234567890',
+  '87654321',
+  'password',
+  'password1',
+  'password123',
+  'qwerty123',
+  'abc12345',
+  'a1234567',
+  '11111111',
+  '00000000',
+  'shiguang123',
+]);
+
+export function checkPasswordStrength(password: string): {
+  ok: boolean;
+  hasLength: boolean;
+  hasClasses: boolean;
+  error?: string;
+} {
+  const hasLength = password.length >= 8 && password.length <= 72;
+  let classes = 0;
+  if (/[a-z]/.test(password)) classes += 1;
+  if (/[A-Z]/.test(password)) classes += 1;
+  if (/[0-9]/.test(password)) classes += 1;
+  if (/[^a-zA-Z0-9\s]/.test(password)) classes += 1;
+  const hasClasses = classes >= 2;
+
+  if (password.length < 8) {
+    return { ok: false, hasLength: false, hasClasses, error: '新密码长度至少需要 8 位' };
+  }
+  if (password.length > 72) {
+    return { ok: false, hasLength: false, hasClasses, error: '新密码长度不能超过 72 位' };
+  }
+  if (/^(.)\1+$/.test(password)) {
+    return { ok: false, hasLength, hasClasses, error: '新密码不能全部是同一个字符' };
+  }
+  if (WEAK_COMMON_PASSWORDS.has(password.toLowerCase())) {
+    return { ok: false, hasLength, hasClasses, error: '新密码过于常见，请换一个更复杂的组合' };
+  }
+  if (!hasClasses) {
+    return {
+      ok: false,
+      hasLength,
+      hasClasses: false,
+      error: '新密码需至少包含大写字母、小写字母、数字、符号中的 2 种',
+    };
+  }
+  return { ok: true, hasLength, hasClasses };
+}
+
+export async function changeAccountPassword(
+  token: string,
+  currentPassword: string,
+  newPassword: string,
+  confirmPassword: string,
+): Promise<{ sessionToken: string; expiresAt: number; message: string }> {
+  const res = await fetch(`${getApiOrigin()}/api/auth/change-password`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ currentPassword, newPassword, confirmPassword }),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, '修改密码失败'));
+  }
+  const data = (await res.json()) as {
+    sessionToken: string;
+    expiresAt: number;
+    message?: string;
+  };
+  return {
+    sessionToken: data.sessionToken,
+    expiresAt: data.expiresAt,
+    message: data.message ?? '密码已更新，其他设备的旧会话已失效',
+  };
+}
+
+export async function fetchAdminUsers(token: string): Promise<AdminUserSummary[]> {
+  const res = await fetch(`${getApiOrigin()}/api/admin/users`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, '读取成员列表失败'));
+  }
+  const data = (await res.json()) as { users: AdminUserSummary[] };
+  return Array.isArray(data.users) ? data.users : [];
+}
+
+export async function resetMemberPassword(
+  token: string,
+  targetUserId: string,
+  newPassword: string,
+): Promise<{ message: string; targetUsername: string }> {
+  const res = await fetch(`${getApiOrigin()}/api/admin/users/reset-password`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ targetUserId, newPassword }),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, '重置密码失败'));
+  }
+  const data = (await res.json()) as { message?: string; targetUsername: string };
+  return {
+    targetUsername: data.targetUsername,
+    message: data.message ?? '成员密码已重置，旧会话已全部失效',
+  };
+}
+
 export async function saveCloudWorkspace(
   token: string,
   payload: Omit<CloudWorkspacePayload, 'version' | 'updatedAt'>,

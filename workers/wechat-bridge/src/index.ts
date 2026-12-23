@@ -19,8 +19,10 @@ import {
   findUserByUsername,
   getUserWorkspace,
   insertUserInboxItems,
+  listUsersForAdmin,
   readUserInbox,
   saveUserWorkspace,
+  updateUserPasswordAndBumpVersion,
   type D1DatabaseLike,
   type KnowledgeOverrideEntry,
 } from './db.ts';
@@ -32,6 +34,7 @@ import {
   signSessionToken,
   signUserSessionToken,
   timingSafeEqualStr,
+  validatePasswordStrength,
   verifyPassword,
   verifySessionToken,
   verifyUserSessionToken,
@@ -144,10 +147,24 @@ async function verifyApiAuth(
 
   const sessionSecret = getSessionSecret(env);
 
-  // 1. V2.0 多用户 HMAC-SHA256 会话（sgs2.*）
+  // 1. V2.0 多用户 HMAC-SHA256 会话（sgs2.*），绑定 D1 时实时校验 token_version 与角色
   if (token.startsWith('sgs2.') && sessionSecret) {
     const check = await verifyUserSessionToken(token, sessionSecret);
     if (check.valid && check.userId && check.username) {
+      if (env.DB) {
+        const dbUser = await findUserById(env.DB, check.userId);
+        if (!dbUser) return { ok: false };
+        if (Number(check.tokenVersion ?? 0) !== Number(dbUser.token_version ?? 0)) {
+          return { ok: false };
+        }
+        return {
+          ok: true,
+          userId: dbUser.id,
+          username: dbUser.username,
+          role: dbUser.role,
+          expiresAt: check.expiresAt,
+        };
+      }
       return {
         ok: true,
         userId: check.userId,
@@ -544,7 +561,12 @@ export default {
 
       const { token: sessionToken, expiresAt } = await signUserSessionToken(
         getSessionSecret(env),
-        { id: created.id, username: created.username, role: created.role },
+        {
+          id: created.id,
+          username: created.username,
+          role: created.role,
+          tokenVersion: Number(created.token_version ?? 0),
+        },
       );
 
       return resJson(
@@ -616,7 +638,12 @@ export default {
         }
         const { token: sessionToken, expiresAt } = await signUserSessionToken(
           getSessionSecret(env),
-          { id: userRow.id, username: userRow.username, role: userRow.role },
+          {
+            id: userRow.id,
+            username: userRow.username,
+            role: userRow.role,
+            tokenVersion: Number(userRow.token_version ?? 0),
+          },
         );
         return resJson({
           ok: true,
@@ -691,6 +718,202 @@ export default {
           displayName: userRow.display_name,
           wechatBound: Boolean(userRow.wechat_openid),
         },
+      });
+    }
+
+    // 1.17 登录后自助修改密码（POST /api/auth/change-password，递增 token_version 使其他设备会话立即失效）
+    if (pathname === '/api/auth/change-password' && request.method === 'POST') {
+      const auth = await verifyApiAuth(request, env);
+      if (!auth.ok || !auth.userId) {
+        return resJson({ error: 'Unauthorized' }, 401);
+      }
+      if (!env.DB) {
+        return resJson({ error: '服务端尚未绑定 D1 数据库' }, 500);
+      }
+
+      const ip = getClientIp(request);
+      const rlKey = `rl_chgpwd_${auth.userId}_${ip}`;
+      const now = Date.now();
+      const existingRl = await readRateLimit(env, rlKey);
+      if (existingRl && now < existingRl.resetAt && existingRl.count >= LOGIN_MAX_ATTEMPTS) {
+        const retryAfterSec = Math.ceil((existingRl.resetAt - now) / 1000);
+        return resJson(
+          {
+            error: `验证失败次数过多，请 ${Math.ceil(retryAfterSec / 60)} 分钟后再试`,
+            retryAfterSec,
+          },
+          429,
+        );
+      }
+
+      let body: {
+        currentPassword?: string;
+        newPassword?: string;
+        confirmPassword?: string;
+      } = {};
+      try {
+        body = (await request.json()) as typeof body;
+      } catch {
+        return resJson({ error: '请求格式错误' }, 400);
+      }
+
+      const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+      const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+      const confirmPassword =
+        typeof body.confirmPassword === 'string' ? body.confirmPassword : undefined;
+
+      if (!currentPassword || !newPassword) {
+        return resJson({ error: '请填写当前密码和新密码' }, 400);
+      }
+      if (confirmPassword !== undefined && newPassword !== confirmPassword) {
+        return resJson({ error: '两次输入的新密码不一致' }, 400);
+      }
+
+      const strength = validatePasswordStrength(newPassword);
+      if (!strength.ok) {
+        return resJson({ error: strength.error ?? '新密码强度不足' }, 400);
+      }
+      if (newPassword === currentPassword) {
+        return resJson({ error: '新密码不能与当前密码相同' }, 400);
+      }
+
+      const userRow = await findUserById(env.DB, auth.userId);
+      const curOk = userRow
+        ? await verifyPassword(currentPassword, userRow.password_hash, userRow.password_salt)
+        : false;
+      if (!userRow || !curOk) {
+        const nextCount = existingRl && now < existingRl.resetAt ? existingRl.count + 1 : 1;
+        const resetAt =
+          existingRl && now < existingRl.resetAt ? existingRl.resetAt : now + LOGIN_LOCKOUT_MS;
+        await env.INBOX_KV.put(rlKey, JSON.stringify({ count: nextCount, resetAt }));
+        return resJson(
+          {
+            error: '当前密码不正确',
+            remainingAttempts: Math.max(0, LOGIN_MAX_ATTEMPTS - nextCount),
+          },
+          401,
+        );
+      }
+
+      const { hash, salt } = await hashPassword(newPassword);
+      const updated = await updateUserPasswordAndBumpVersion(env.DB, userRow.id, hash, salt);
+      if (!updated) {
+        return resJson({ error: '操作无法完成，请稍后重试' }, 400);
+      }
+      if (existingRl) {
+        await env.INBOX_KV.put(rlKey, JSON.stringify({ count: 0, resetAt: 0 }));
+      }
+
+      // 为当前请求重新签发新版本会话（其他所有旧设备会话因 token_version 不匹配立即失效）
+      const { token: sessionToken, expiresAt } = await signUserSessionToken(
+        getSessionSecret(env),
+        {
+          id: userRow.id,
+          username: userRow.username,
+          role: userRow.role,
+          tokenVersion: updated.newTokenVersion,
+        },
+      );
+      return resJson({
+        ok: true,
+        sessionToken,
+        expiresAt,
+        message: '密码已更新，其他设备的旧会话已全部失效',
+      });
+    }
+
+    // 1.18 主账号查看成员列表（GET /api/admin/users，仅 owner，绝不返回任何哈希或盐值）
+    if (pathname === '/api/admin/users' && request.method === 'GET') {
+      const auth = await verifyApiAuth(request, env);
+      if (!auth.ok || !auth.userId) {
+        return resJson({ error: 'Unauthorized' }, 401);
+      }
+      if (auth.role !== 'owner') {
+        return resJson({ error: '无权执行该操作' }, 403);
+      }
+      if (!env.DB) {
+        return resJson({ error: '服务端尚未绑定 D1 数据库' }, 500);
+      }
+      const users = await listUsersForAdmin(env.DB);
+      return resJson({ ok: true, users });
+    }
+
+    // 1.19 主账号重置成员密码（POST /api/admin/users/reset-password，仅 owner 可重置 member）
+    if (pathname === '/api/admin/users/reset-password' && request.method === 'POST') {
+      const auth = await verifyApiAuth(request, env);
+      if (!auth.ok || !auth.userId) {
+        return resJson({ error: 'Unauthorized' }, 401);
+      }
+      if (auth.role !== 'owner') {
+        return resJson({ error: '无权执行该操作' }, 403);
+      }
+      if (!env.DB) {
+        return resJson({ error: '服务端尚未绑定 D1 数据库' }, 500);
+      }
+
+      const ip = getClientIp(request);
+      const rlKey = `rl_admin_rst_${auth.userId}_${ip}`;
+      const now = Date.now();
+      const existingRl = await readRateLimit(env, rlKey);
+      if (existingRl && now < existingRl.resetAt && existingRl.count >= 15) {
+        return resJson({ error: '操作过于频繁，请稍后再试' }, 429);
+      }
+      await env.INBOX_KV.put(
+        rlKey,
+        JSON.stringify({
+          count: existingRl && now < existingRl.resetAt ? existingRl.count + 1 : 1,
+          resetAt:
+            existingRl && now < existingRl.resetAt ? existingRl.resetAt : now + LOGIN_LOCKOUT_MS,
+        }),
+      );
+
+      let body: {
+        targetUserId?: string;
+        targetUsername?: string;
+        newPassword?: string;
+      } = {};
+      try {
+        body = (await request.json()) as typeof body;
+      } catch {
+        return resJson({ error: '请求格式错误' }, 400);
+      }
+
+      const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+      const strength = validatePasswordStrength(newPassword);
+      if (!strength.ok) {
+        return resJson({ error: strength.error ?? '新密码强度不足' }, 400);
+      }
+
+      const targetId = typeof body.targetUserId === 'string' ? body.targetUserId.trim() : '';
+      const targetUsername =
+        typeof body.targetUsername === 'string' ? body.targetUsername.trim().toLowerCase() : '';
+      if (!targetId && !targetUsername) {
+        return resJson({ error: '操作无法完成，请检查目标账号或参数' }, 400);
+      }
+
+      const targetRow = targetId
+        ? await findUserById(env.DB, targetId)
+        : await findUserByUsername(env.DB, targetUsername);
+
+      // 使用统一泛化提示，避免泄露目标账号状态细节
+      if (!targetRow) {
+        return resJson({ error: '操作无法完成，请检查目标账号或参数' }, 400);
+      }
+      if (targetRow.role === 'owner') {
+        return resJson({ error: '主账号请通过「修改密码」自行更新' }, 400);
+      }
+
+      const { hash, salt } = await hashPassword(newPassword);
+      const updated = await updateUserPasswordAndBumpVersion(env.DB, targetRow.id, hash, salt);
+      if (!updated) {
+        return resJson({ error: '操作无法完成，请检查目标账号或参数' }, 400);
+      }
+
+      return resJson({
+        ok: true,
+        targetUserId: targetRow.id,
+        targetUsername: targetRow.username,
+        message: '成员密码已重置，该成员的旧会话已全部失效',
       });
     }
 

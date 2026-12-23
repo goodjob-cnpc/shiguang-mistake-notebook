@@ -169,7 +169,7 @@ export function AuthGateView({ compact = false }: AuthGateViewProps) {
                 autoComplete="username"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
-                placeholder="3~24 位字母或数字（如 xixi）"
+                placeholder="3~24 位字母或数字（如 student01）"
                 className="w-full min-h-[44px] rounded-2xl border-2 border-card-border bg-canvas px-3.5 text-sm font-bold text-slate-800 focus:outline-none focus:border-brand"
                 required
               />

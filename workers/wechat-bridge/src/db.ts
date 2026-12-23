@@ -24,8 +24,18 @@ export interface DbUserRow {
   feishu_chat_id: string | null;
   wechat_openid: string | null;
   wechat_unionid: string | null;
+  token_version: number;
   created_at: number;
   updated_at: number;
+}
+
+export interface AdminUserSummary {
+  id: string;
+  username: string;
+  role: 'owner' | 'member';
+  displayName: string;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface StoredInboxRecord {
@@ -79,12 +89,13 @@ export async function findUserByUsername(
   const row = await db
     .prepare(
       `SELECT id, username, password_hash, password_salt, role, display_name,
-              feishu_chat_id, wechat_openid, wechat_unionid, created_at, updated_at
+              feishu_chat_id, wechat_openid, wechat_unionid, token_version,
+              created_at, updated_at
        FROM users WHERE username = ? LIMIT 1`,
     )
     .bind(username.toLowerCase())
     .first<DbUserRow>();
-  return row ?? null;
+  return row ? { ...row, token_version: Number(row.token_version ?? 0) } : null;
 }
 
 export async function findUserById(
@@ -94,12 +105,59 @@ export async function findUserById(
   const row = await db
     .prepare(
       `SELECT id, username, password_hash, password_salt, role, display_name,
-              feishu_chat_id, wechat_openid, wechat_unionid, created_at, updated_at
+              feishu_chat_id, wechat_openid, wechat_unionid, token_version,
+              created_at, updated_at
        FROM users WHERE id = ? LIMIT 1`,
     )
     .bind(userId)
     .first<DbUserRow>();
-  return row ?? null;
+  return row ? { ...row, token_version: Number(row.token_version ?? 0) } : null;
+}
+
+export async function listUsersForAdmin(
+  db: D1DatabaseLike,
+): Promise<AdminUserSummary[]> {
+  const res = await db
+    .prepare(
+      `SELECT id, username, role, display_name, created_at, updated_at
+       FROM users ORDER BY created_at ASC`,
+    )
+    .all<{
+      id: string;
+      username: string;
+      role: 'owner' | 'member';
+      display_name: string;
+      created_at: number;
+      updated_at: number;
+    }>();
+  return (res.results ?? []).map((row) => ({
+    id: row.id,
+    username: row.username,
+    role: row.role === 'owner' ? 'owner' : 'member',
+    displayName: row.display_name,
+    createdAt: Number(row.created_at ?? 0),
+    updatedAt: Number(row.updated_at ?? 0),
+  }));
+}
+
+export async function updateUserPasswordAndBumpVersion(
+  db: D1DatabaseLike,
+  userId: string,
+  passwordHash: string,
+  passwordSalt: string,
+): Promise<{ newTokenVersion: number } | null> {
+  const current = await findUserById(db, userId);
+  if (!current) return null;
+  const newTokenVersion = Number(current.token_version ?? 0) + 1;
+  const now = Date.now();
+  await db
+    .prepare(
+      `UPDATE users SET password_hash = ?, password_salt = ?, token_version = ?, updated_at = ?
+       WHERE id = ?`,
+    )
+    .bind(passwordHash, passwordSalt, newTokenVersion, now, userId)
+    .run();
+  return { newTokenVersion };
 }
 
 export async function createUserWithWorkspace(
@@ -156,6 +214,7 @@ export async function createUserWithWorkspace(
     feishu_chat_id: params.feishuChatId,
     wechat_openid: null,
     wechat_unionid: null,
+    token_version: 0,
     created_at: now,
     updated_at: now,
   };

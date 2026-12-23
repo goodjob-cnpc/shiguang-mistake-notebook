@@ -819,6 +819,19 @@ function createMockD1() {
             .slice(0, params[1] ?? 100);
           return { results: list };
         }
+        if (s.startsWith('SELECT id, username, role, display_name, created_at, updated_at FROM users')) {
+          const list = Array.from(users.values())
+            .sort((a, b) => a.created_at - b.created_at)
+            .map((u) => ({
+              id: u.id,
+              username: u.username,
+              role: u.role,
+              display_name: u.display_name,
+              created_at: u.created_at,
+              updated_at: u.updated_at,
+            }));
+          return { results: list };
+        }
         return { results: [] };
       },
       run: async () => {
@@ -833,9 +846,18 @@ function createMockD1() {
             feishu_chat_id: params[6],
             wechat_openid: null,
             wechat_unionid: null,
+            token_version: 0,
             created_at: params[7],
             updated_at: params[8],
           });
+        } else if (s.startsWith('UPDATE users SET password_hash = ?')) {
+          const u = users.get(params[4]);
+          if (u) {
+            u.password_hash = params[0];
+            u.password_salt = params[1];
+            u.token_version = params[2];
+            u.updated_at = params[3];
+          }
         } else if (s.startsWith('INSERT INTO user_workspaces') && s.includes('ON CONFLICT')) {
           workspaces.set(params[0], {
             user_id: params[0],
@@ -1205,4 +1227,333 @@ test('Worker multi-user D1 auth, workspace isolation, Feishu owner-only pull, an
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('Worker password security: change-password, weak checks, lockout, token_version revocation, owner reset vs member 403', async () => {
+  const kvStore = new Map();
+  const mockDb = createMockD1();
+  const env = {
+    INBOX_KV: {
+      get: async (k) => kvStore.get(k) ?? null,
+      put: async (k, v) => {
+        kvStore.set(k, v);
+      },
+    },
+    DB: mockDb,
+    INVITE_CODE: 'SG-SEC-INVITE',
+    SESSION_SECRET: 'sec_unit_test_hmac_secret',
+  };
+  const ctx = { waitUntil: () => {} };
+
+  // Register owner & member
+  let res = await worker.fetch(
+    new Request('https://example.com/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.0.0.1' },
+      body: JSON.stringify({
+        username: 'owner_acc',
+        password: 'OldOwner123',
+        inviteCode: 'SG-SEC-INVITE',
+        name: '主账号',
+      }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 201);
+  const ownerReg = await res.json();
+
+  res = await worker.fetch(
+    new Request('https://example.com/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.0.0.2' },
+      body: JSON.stringify({
+        username: 'member_acc',
+        password: 'OldMember123',
+        inviteCode: 'SG-SEC-INVITE',
+        name: '成员账号',
+      }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 201);
+  const memberReg = await res.json();
+
+  // Member gets a second device session
+  res = await worker.fetch(
+    new Request('https://example.com/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.0.0.3' },
+      body: JSON.stringify({ username: 'member_acc', password: 'OldMember123' }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 200);
+  const memberSession2 = (await res.json()).sessionToken;
+
+  // 1. Weak password rejected (short, single class, common, same as current, mismatch)
+  for (const badPayload of [
+    { currentPassword: 'OldMember123', newPassword: 'Ab1', confirmPassword: 'Ab1' },
+    { currentPassword: 'OldMember123', newPassword: 'abcdefgh', confirmPassword: 'abcdefgh' },
+    { currentPassword: 'OldMember123', newPassword: 'password123', confirmPassword: 'password123' },
+    { currentPassword: 'OldMember123', newPassword: 'OldMember123', confirmPassword: 'OldMember123' },
+    { currentPassword: 'OldMember123', newPassword: 'NewStrong99!', confirmPassword: 'Mismatch99!' },
+  ]) {
+    res = await worker.fetch(
+      new Request('https://example.com/api/auth/change-password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '10.0.0.2',
+          Authorization: `Bearer ${memberReg.sessionToken}`,
+        },
+        body: JSON.stringify(badPayload),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(res.status, 400);
+  }
+
+  // 2. Wrong current password -> 401 x5 -> 429 lockout
+  for (let i = 0; i < 5; i += 1) {
+    res = await worker.fetch(
+      new Request('https://example.com/api/auth/change-password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '10.0.0.99',
+          Authorization: `Bearer ${memberReg.sessionToken}`,
+        },
+        body: JSON.stringify({
+          currentPassword: 'WrongPassword1',
+          newPassword: 'NewStrong99!',
+          confirmPassword: 'NewStrong99!',
+        }),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(res.status, 401);
+  }
+  res = await worker.fetch(
+    new Request('https://example.com/api/auth/change-password', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '10.0.0.99',
+        Authorization: `Bearer ${memberReg.sessionToken}`,
+      },
+      body: JSON.stringify({
+        currentPassword: 'OldMember123',
+        newPassword: 'NewStrong99!',
+        confirmPassword: 'NewStrong99!',
+      }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 429);
+
+  // 3. Change password success from normal IP -> revokes old sessions, returns fresh session
+  res = await worker.fetch(
+    new Request('https://example.com/api/auth/change-password', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '10.0.0.2',
+        Authorization: `Bearer ${memberReg.sessionToken}`,
+      },
+      body: JSON.stringify({
+        currentPassword: 'OldMember123',
+        newPassword: 'NewStrong99!',
+        confirmPassword: 'NewStrong99!',
+      }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 200);
+  const chgData = await res.json();
+  assert.equal(chgData.sessionToken.startsWith('sgs2.'), true);
+
+  // Old sessions immediately fail with 401
+  for (const oldTok of [memberReg.sessionToken, memberSession2]) {
+    res = await worker.fetch(
+      new Request('https://example.com/api/auth/me', {
+        headers: { Authorization: `Bearer ${oldTok}` },
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(res.status, 401);
+  }
+
+  // Newly re-issued current session stays valid (200)
+  res = await worker.fetch(
+    new Request('https://example.com/api/auth/me', {
+      headers: { Authorization: `Bearer ${chgData.sessionToken}` },
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 200);
+
+  // Old password fails login; new password succeeds login
+  res = await worker.fetch(
+    new Request('https://example.com/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.0.0.4' },
+      body: JSON.stringify({ username: 'member_acc', password: 'OldMember123' }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 401);
+
+  res = await worker.fetch(
+    new Request('https://example.com/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.0.0.4' },
+      body: JSON.stringify({ username: 'member_acc', password: 'NewStrong99!' }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 200);
+  const memberReloginTok = (await res.json()).sessionToken;
+
+  // 4. Member attempting admin list or reset-password is rejected with 403
+  res = await worker.fetch(
+    new Request('https://example.com/api/admin/users', {
+      headers: { Authorization: `Bearer ${memberReloginTok}` },
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 403);
+
+  res = await worker.fetch(
+    new Request('https://example.com/api/admin/users/reset-password', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${memberReloginTok}`,
+      },
+      body: JSON.stringify({
+        targetUserId: ownerReg.user.id,
+        newPassword: 'HackedPassword1',
+      }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 403);
+
+  // 5. Owner lists users (no hash/salt leaked)
+  res = await worker.fetch(
+    new Request('https://example.com/api/admin/users', {
+      headers: { Authorization: `Bearer ${ownerReg.sessionToken}` },
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 200);
+  const adminUsers = await res.json();
+  assert.equal(adminUsers.users.length, 2);
+  assert.equal('password_hash' in adminUsers.users[0], false);
+  assert.equal('password_salt' in adminUsers.users[0], false);
+
+  // 6. Owner cannot reset non-existent user (generic 400) or owner itself (400)
+  res = await worker.fetch(
+    new Request('https://example.com/api/admin/users/reset-password', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '10.0.0.1',
+        Authorization: `Bearer ${ownerReg.sessionToken}`,
+      },
+      body: JSON.stringify({
+        targetUsername: 'no_such_user_xyz',
+        newPassword: 'ResetPassword88',
+      }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 400);
+
+  res = await worker.fetch(
+    new Request('https://example.com/api/admin/users/reset-password', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '10.0.0.1',
+        Authorization: `Bearer ${ownerReg.sessionToken}`,
+      },
+      body: JSON.stringify({
+        targetUserId: ownerReg.user.id,
+        newPassword: 'ResetPassword88',
+      }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 400);
+
+  // 7. Owner resets member password -> member's old session & password invalidated
+  res = await worker.fetch(
+    new Request('https://example.com/api/admin/users/reset-password', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'CF-Connecting-IP': '10.0.0.1',
+        Authorization: `Bearer ${ownerReg.sessionToken}`,
+      },
+      body: JSON.stringify({
+        targetUserId: memberReg.user.id,
+        newPassword: 'OwnerReset88!',
+      }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 200);
+
+  // Both member tokens now rejected with 401
+  for (const tok of [chgData.sessionToken, memberReloginTok]) {
+    res = await worker.fetch(
+      new Request('https://example.com/api/auth/me', {
+        headers: { Authorization: `Bearer ${tok}` },
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(res.status, 401);
+  }
+
+  // Member old password fails, reset password succeeds
+  res = await worker.fetch(
+    new Request('https://example.com/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.0.0.5' },
+      body: JSON.stringify({ username: 'member_acc', password: 'NewStrong99!' }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 401);
+
+  res = await worker.fetch(
+    new Request('https://example.com/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '10.0.0.5' },
+      body: JSON.stringify({ username: 'member_acc', password: 'OwnerReset88!' }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 200);
 });

@@ -114,6 +114,7 @@ interface AppState extends PersistedSlice {
   mistakeFilters: MistakeFilters;
   pendingQuizTarget: QuizTarget | null;
   isProfileModalOpen: boolean;
+  isSecurityModalOpen: boolean;
   isAISettingsOpen: boolean;
   isMobileDrawerOpen: boolean;
   autoSyncStage: 'idle' | 'pulling' | 'organizing';
@@ -151,6 +152,8 @@ interface AppState extends PersistedSlice {
   clearPendingQuizTarget: () => void;
   openProfileModal: () => void;
   closeProfileModal: () => void;
+  openSecurityModal: () => void;
+  closeSecurityModal: () => void;
   openAISettings: () => void;
   closeAISettings: () => void;
   updateAIConfig: (partial: Partial<AIConfig>) => void;
@@ -219,6 +222,7 @@ export const useAppStore = create<AppState>()(
       mistakeFilters: { ...DEFAULT_MISTAKE_FILTERS },
       pendingQuizTarget: null,
       isProfileModalOpen: false,
+      isSecurityModalOpen: false,
       isAISettingsOpen: false,
       isMobileDrawerOpen: false,
       autoSyncStage: 'idle',
@@ -314,6 +318,7 @@ export const useAppStore = create<AppState>()(
           mistakeFilters: { ...DEFAULT_MISTAKE_FILTERS },
           pendingQuizTarget: null,
           isProfileModalOpen: false,
+          isSecurityModalOpen: false,
           isAISettingsOpen: false,
           isMobileDrawerOpen: false,
           lastOrganizeReport: null,
@@ -540,6 +545,8 @@ export const useAppStore = create<AppState>()(
 
       openProfileModal: () => set({ isProfileModalOpen: true }),
       closeProfileModal: () => set({ isProfileModalOpen: false }),
+      openSecurityModal: () => set({ isSecurityModalOpen: true, isMobileDrawerOpen: false }),
+      closeSecurityModal: () => set({ isSecurityModalOpen: false }),
       openAISettings: () => set({ isAISettingsOpen: true, isMobileDrawerOpen: false }),
       closeAISettings: () => set({ isAISettingsOpen: false }),
 
