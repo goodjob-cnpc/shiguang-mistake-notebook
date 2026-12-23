@@ -1,18 +1,21 @@
 import { Search, RotateCcw } from 'lucide-react';
-import { useAppStore } from '../../store/useAppStore';
+import { useAppStore, type MistakeFilters } from '../../store/useAppStore';
 import {
   ALL_GRADES,
   formatGradeDisplay,
   type ErrorDimension,
   type Grade,
 } from '../../types/schema';
+import { isMistakeCleared, isMistakeDueToday } from '../../services/reviewQueue';
 
 const SUBJECT_OPTIONS = ['全部', '数学', '语文', '英语', '物理', '化学', '科学'] as const;
 const DIMENSION_OPTIONS: ('全部' | ErrorDimension)[] = ['全部', '审题', '方法', '习惯', '心理'];
-const STATUS_OPTIONS: { value: '全部' | 'pending' | 'mastered'; label: string }[] = [
+const STATUS_OPTIONS: { value: MistakeFilters['status']; label: string }[] = [
   { value: '全部', label: '全部' },
+  { value: 'due_today', label: '今日到期' },
   { value: 'pending', label: '待复习' },
-  { value: 'mastered', label: '已掌握' },
+  { value: 'mastered', label: '已核销' },
+  { value: 'needs_tagging', label: '待补标' },
 ];
 
 interface MistakeFilterBarProps {
@@ -153,19 +156,34 @@ export function MistakeFilterBar({ filteredCount, totalCount }: MistakeFilterBar
             <span className="text-[11px] font-black text-slate-400 w-9 shrink-0">状态</span>
             {STATUS_OPTIONS.map((opt) => {
               const active = filters.status === opt.value;
+              const badgeCount =
+                opt.value === 'due_today'
+                  ? mistakes.filter((m) => isMistakeDueToday(m)).length
+                  : opt.value === 'pending'
+                    ? mistakes.filter((m) => !isMistakeCleared(m)).length
+                    : opt.value === 'mastered'
+                      ? mistakes.filter((m) => isMistakeCleared(m)).length
+                      : opt.value === 'needs_tagging'
+                        ? mistakes.filter((m) => Boolean(m.needsTagging)).length
+                        : mistakes.length;
               return (
                 <button
                   key={opt.value}
                   type="button"
                   onClick={() => setMistakeFilter({ status: opt.value })}
                   className={[
-                    'min-h-[34px] px-3 rounded-xl border-2 text-xs font-extrabold transition cursor-pointer',
+                    'min-h-[34px] px-3 rounded-xl border-2 text-xs font-extrabold transition cursor-pointer inline-flex items-center gap-1',
                     active
-                      ? 'bg-mastered border-mastered-dark text-white'
+                      ? opt.value === 'needs_tagging'
+                        ? 'bg-pending border-pending-dark text-amber-950'
+                        : opt.value === 'due_today'
+                          ? 'bg-danger border-danger-dark text-white'
+                          : 'bg-mastered border-mastered-dark text-white'
                       : 'bg-canvas border-card-border text-slate-600 hover:border-mastered/40',
                   ].join(' ')}
                 >
-                  {opt.label}
+                  <span>{opt.label}</span>
+                  <span className="text-[10px] opacity-80">({badgeCount})</span>
                 </button>
               );
             })}

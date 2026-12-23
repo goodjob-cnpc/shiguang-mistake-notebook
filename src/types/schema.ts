@@ -16,6 +16,8 @@ export type Grade =
 
 export type Gender = 'boy' | 'girl' | 'secret';
 
+export type AccountThemeId = 'ocean' | 'emerald' | 'violet' | 'amber' | 'rose';
+
 export type KnowledgeSystem =
   | '国家课标教材'
   | '小学数学-高思'
@@ -87,6 +89,8 @@ export interface UserProfile {
   motto: string;
   advancedTopics: string[];
   stars: number;
+  /** 账号视觉主题色（用于多用户尤其是同年级账号强区分） */
+  themeId?: AccountThemeId;
 }
 
 export interface KnowledgeNode {
@@ -107,6 +111,23 @@ export interface MistakeVariant {
   question: string;
   answer: string;
   analysis: string;
+}
+
+export interface MistakeReviewState {
+  /** 复习间隔档位：0 -> 1天，1 -> 3天，2 -> 7天，3 -> 15天 */
+  intervalStep: 0 | 1 | 2 | 3;
+  /** 连续独立做对次数（>= 2 即核销 Cleared） */
+  consecutiveCorrect: number;
+  /** 下次计划复习日期 YYYY-MM-DD */
+  nextReviewDate: string | null;
+  /** 最近一次复习日期 YYYY-MM-DD */
+  lastReviewedAt?: string;
+  /** 正式核销日期 YYYY-MM-DD */
+  clearedAt?: string;
+  /** 累计复习次数 */
+  totalReviews: number;
+  /** 历史存量错题自动入队标记 */
+  autoEnqueued?: boolean;
 }
 
 export interface Mistake {
@@ -132,6 +153,12 @@ export interface Mistake {
   gradingNote?: string;
   status: 'pending' | 'mastered';
   createdAt: string;
+  updatedAt?: string;
+  /** 1/3/7/15 天核销间隔队列状态 */
+  reviewState?: MistakeReviewState;
+  /** 收集箱先归档后补标标记 */
+  needsTagging?: boolean;
+  taggingReason?: string;
 }
 
 export type PaperGradingStatus = 'ungraded_auto_graded' | 'graded_rechecked' | 'mixed';

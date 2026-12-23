@@ -21,6 +21,11 @@ import {
   compressDataUrlThumbnail,
   extractBase64FromDataUrl,
 } from '../utils/imageUtils';
+import { createInitialReviewState } from './reviewQueue';
+import {
+  buildNeedsTaggingMistake,
+  shouldMarkNeedsTagging,
+} from './taggingHelper';
 
 export interface OrganizeContext {
   userProfile: UserProfile;
@@ -42,6 +47,8 @@ interface RawAIMistake {
   mnemonic?: string;
   gradingSource?: string;
   gradingNote?: string;
+  needsTagging?: boolean;
+  taggingReason?: string;
   variants?: {
     type?: string;
     question?: string;
@@ -219,6 +226,8 @@ ${kpSummary}
       "errorTag": "2~6字短标签",
       "gradingSource": "auto_graded|recheck_confirmed|recheck_missed_error",
       "gradingNote": "如：未批改试卷 AI 自动判错 / 二次校验发现原批改误判为对，已补录",
+      "needsTagging": false,
+      "taggingReason": "若原图模糊、学科/知识点不确定或存在判题疑点则置 needsTagging=true 并说明原因",
       "questionText": "清晰清洗后的完整题干（数学/物理/化学公式统一使用 KaTeX $...$ 包裹，选择题保留选项）",
       "wrongAnswer": "学生手写原答案与错因分析",
       "correctAnswer": "简洁正确答案",
@@ -256,7 +265,8 @@ ${kpSummary}
 3. **只将真正错题归类进 mistakes**：答对的题和未作答空白题只记录在 gradingAudits[].questions，**不要**加入 mistakes。每份包含题目的试卷/作业图片或 PDF 都必须生成 1 条对应的 gradingAudits。
 4. **学科与学段**：科普/科学竞赛/自然/生物/实验常识类试卷请归入 subject="科学"；高于当前年级（${ctx.userProfile.currentGrade}）的内容标记 isAdvanced=true 并填写对应 grade。
 5. **纯感悟与语音**：纯反思、方法总结归入 reflections；语音录音请先听写核心内容再判断归入 mistakes 或 reflections。
-6. **控制输出精简完整**：为了避免 JSON 过长截断，答对题的 briefReason 可留空字符串 ""；每道错题生成 1 道高质量 variant 即可，确保整段 JSON 语法完整闭合。`;
+6. **先归档后补标原则**：若图片模糊、反光、字迹难以辨认，或无法确定所属学科/具体知识点，请**不要丢弃该题，也不要报错中断**，仍按 mistakes 输出并设置 needsTagging=true 及简要 taggingReason，让孩子或家长入库后一键补标。
+7. **控制输出精简完整**：为了避免 JSON 过长截断，答对题的 briefReason 可留空字符串 ""；每道错题生成 1 道高质量 variant 即可，确保整段 JSON 语法完整闭合。`;
 }
 
 async function hydratePayload(
@@ -376,6 +386,21 @@ async function hydratePayload(
         ? rm.knowledgeNodeId
         : null;
     const compactImageUrl = await getCompactImage(sourceItem?.imageDataUrl);
+    const matchingAudit = gradingAudits.find(
+      (a) => a.itemIndex === (typeof rm.itemIndex === 'number' ? rm.itemIndex : idx),
+    );
+    const hasUncertainAudit = Boolean(
+      matchingAudit?.questions.some((q) => q.aiVerdict === 'uncertain'),
+    );
+    const tagCheck = shouldMarkNeedsTagging({
+      explicitNeedsTagging: rm.needsTagging,
+      explicitReason: rm.taggingReason,
+      rawSubject: rm.subject,
+      knowledgeNodeId: validKp,
+      errorTag: rm.errorTag,
+      questionText: rm.questionText,
+      hasUncertainAudit,
+    });
 
     mistakes.push({
       id: `m_ai_${baseTs}_${idx}`,
@@ -385,7 +410,7 @@ async function hydratePayload(
       isAdvanced: Boolean(rm.isAdvanced),
       knowledgeNodeId: validKp,
       errorDimension: normalizeDimension(rm.errorDimension),
-      errorTag: rm.errorTag?.trim() || '待强化要点',
+      errorTag: rm.errorTag?.trim() || (tagCheck.needsTagging ? '待补标' : '待强化要点'),
       source: rm.source?.trim() || sourceItem?.sourceLabel || '多端收集箱',
       questionText:
         rm.questionText?.trim() ||
@@ -417,6 +442,10 @@ async function hydratePayload(
           : [],
       status: 'pending',
       createdAt: today,
+      updatedAt: today,
+      reviewState: createInitialReviewState(today, today),
+      needsTagging: tagCheck.needsTagging || undefined,
+      taggingReason: tagCheck.needsTagging ? tagCheck.reason : undefined,
     });
   }
 
@@ -675,35 +704,103 @@ async function callGeminiOrganize(
   const mistakes: Mistake[] = [];
   const reflections: Reflection[] = [];
 
+  const today = getTodayDate();
+  const baseTs = Date.now();
+
   for (let i = 0; i < mediaItems.length; i += 1) {
     const item = mediaItems[i];
-    const single = await callGeminiOrganizeSingleBatch(
-      [item],
-      ctx,
-      cfg,
-      proxy,
-      mediaItems.length > 1 ? `第 ${i + 1}/${mediaItems.length} 份附件` : undefined,
-    );
-    gradingAudits.push(
-      ...single.gradingAudits.map((a) => ({
-        ...a,
-        itemIndex: i,
-      })),
-    );
-    mistakes.push(...single.mistakes);
-    reflections.push(...single.reflections);
+    try {
+      const single = await callGeminiOrganizeSingleBatch(
+        [item],
+        ctx,
+        cfg,
+        proxy,
+        mediaItems.length > 1 ? `第 ${i + 1}/${mediaItems.length} 份附件` : undefined,
+      );
+      gradingAudits.push(
+        ...single.gradingAudits.map((a) => ({
+          ...a,
+          itemIndex: i,
+        })),
+      );
+      mistakes.push(...single.mistakes);
+      reflections.push(...single.reflections);
+
+      // 若 AI 既未提取错题/杂说，也未确认整卷全对（或含 uncertain 判题），先行归档待补标，不丢资料
+      const confirmedAllCorrect = single.gradingAudits.some(
+        (a) =>
+          a.totalChecked > 0 &&
+          a.wrongCount === 0 &&
+          !a.questions.some((q) => q.aiVerdict === 'uncertain'),
+      );
+      if (
+        single.mistakes.length === 0 &&
+        single.reflections.length === 0 &&
+        !confirmedAllCorrect
+      ) {
+        const thumb = item.imageDataUrl
+          ? await compressDataUrlThumbnail(item.imageDataUrl, 900, 0.68)
+          : undefined;
+        mistakes.push(
+          buildNeedsTaggingMistake(
+            item,
+            ctx.userProfile,
+            'AI 未能明确识别本题内容或存在不确定判题项，已先归档保留原图待补标',
+            { id: `m_tag_${baseTs}_m${i}`, today, compactImageUrl: thumb },
+          ),
+        );
+      }
+    } catch (err) {
+      // 单份识别异常不阻塞整批归档：先归档待补标，保留压缩原图
+      const thumb = item.imageDataUrl
+        ? await compressDataUrlThumbnail(item.imageDataUrl, 900, 0.68)
+        : undefined;
+      mistakes.push(
+        buildNeedsTaggingMistake(
+          item,
+          ctx.userProfile,
+          `AI 识别暂未确定（${err instanceof Error ? err.message.slice(0, 60) : '网络波动'}），已先归档待补标`,
+          { id: `m_tag_${baseTs}_e${i}`, today, compactImageUrl: thumb },
+        ),
+      );
+    }
   }
 
   if (textItems.length > 0) {
-    const textResult = await callGeminiOrganizeSingleBatch(textItems, ctx, cfg, proxy);
-    gradingAudits.push(
-      ...textResult.gradingAudits.map((a) => ({
-        ...a,
-        itemIndex: mediaItems.length + a.itemIndex,
-      })),
-    );
-    mistakes.push(...textResult.mistakes);
-    reflections.push(...textResult.reflections);
+    try {
+      const textResult = await callGeminiOrganizeSingleBatch(textItems, ctx, cfg, proxy);
+      gradingAudits.push(
+        ...textResult.gradingAudits.map((a) => ({
+          ...a,
+          itemIndex: mediaItems.length + a.itemIndex,
+        })),
+      );
+      mistakes.push(...textResult.mistakes);
+      reflections.push(...textResult.reflections);
+      if (textResult.mistakes.length === 0 && textResult.reflections.length === 0) {
+        textItems.forEach((tItem, tIdx) => {
+          mistakes.push(
+            buildNeedsTaggingMistake(
+              tItem,
+              ctx.userProfile,
+              'AI 暂未能明确归类该文本，已先归档待补标',
+              { id: `m_tag_${baseTs}_t${tIdx}`, today },
+            ),
+          );
+        });
+      }
+    } catch (err) {
+      textItems.forEach((tItem, tIdx) => {
+        mistakes.push(
+          buildNeedsTaggingMistake(
+            tItem,
+            ctx.userProfile,
+            `AI 识别异常（${err instanceof Error ? err.message.slice(0, 60) : '网络波动'}），已先归档待补标`,
+            { id: `m_tag_${baseTs}_te${tIdx}`, today },
+          ),
+        );
+      });
+    }
   }
 
   return { gradingAudits, mistakes, reflections };
@@ -969,7 +1066,7 @@ function runLocalFallbackOrganize(
       return;
     }
 
-    // 通用错题/拍照图兜底入库
+    // 通用错题/拍照图兜底入库（先归档后补标）
     mistakes.push({
       id: `m_loc_${baseTs}_${idx}`,
       grade: ctx.userProfile.currentGrade,
@@ -978,17 +1075,17 @@ function runLocalFallbackOrganize(
       isAdvanced: false,
       knowledgeNodeId: null,
       errorDimension: '习惯',
-      errorTag: item.imageDataUrl ? '拍卷待精修' : '随手录入题',
+      errorTag: '待补标',
       source: item.sourceLabel,
-      questionText: text || '已保存原卷照片，配置 Gemini / OpenAI Key 后可自动 OCR 清洗题干与公式。',
+      questionText: text || '已先归档原卷照片，待核对补全题干、学科与知识点。',
       originalImageUrl: item.imageDataUrl,
-      wrongAnswer: '本地离线模式下已保留原图/原文，请核对原错解并补充反思。',
-      correctAnswer: '建议在「AI 引擎设置」中填入 Gemini 免费 Key 以开启真多模态识别。',
+      wrongAnswer: '已先归档保留原图/原文，请核对原错解并补充反思。',
+      correctAnswer: '待核对补标标准答案',
       solutionSteps: [
         '圈出题干中的已知条件与单位限制。',
         '列出规范计算/推理过程并回代检验。',
       ],
-      mnemonic: '拍题先归档，周末集中复盘不遗漏！',
+      mnemonic: '拍题先归档，复盘时一键补标不遗漏！',
       variants: [
         {
           type: '同源换数',
@@ -999,10 +1096,18 @@ function runLocalFallbackOrganize(
       ],
       status: 'pending',
       createdAt: today,
+      updatedAt: today,
+      reviewState: createInitialReviewState(today, today),
+      needsTagging: true,
+      taggingReason: '本地兜底先归档，建议补全学科、知识点与错因标签',
     });
   });
 
-  return { gradingAudits: [], mistakes, reflections };
+  const normalizedMistakes = mistakes.map((m) =>
+    m.reviewState ? m : { ...m, updatedAt: today, reviewState: createInitialReviewState(today, today) },
+  );
+
+  return { gradingAudits: [], mistakes: normalizedMistakes, reflections };
 }
 
 /**
@@ -1064,13 +1169,38 @@ export async function organizeInboxBatch(
     }
   }
 
-  // 优先级 3：本地离线智能引擎兜底
+  // 优先级 3：先归档后补标兜底（即使云端 AI 波动也不卡住收集箱归档流程）
   if (!aiConfig.enableLocalFallback) {
-    throw new Error(
-      reasons.length > 0
-        ? reasons.join('；')
-        : '未配置可用的 Gemini 或 OpenAI API Key，且已关闭本地兜底引擎',
-    );
+    const today = getTodayDate();
+    const baseTs = Date.now();
+    const fallbackMistakes: Mistake[] = [];
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      const thumb = item.imageDataUrl
+        ? await compressDataUrlThumbnail(item.imageDataUrl, 900, 0.68)
+        : undefined;
+      fallbackMistakes.push(
+        buildNeedsTaggingMistake(
+          item,
+          ctx.userProfile,
+          reasons.length > 0
+            ? `云端 AI 暂不可用（${reasons[0].slice(0, 60)}），已先归档待补标`
+            : '已先归档至错题库待人工补标',
+          { id: `m_tag_${baseTs}_fb${i}`, today, compactImageUrl: thumb },
+        ),
+      );
+    }
+    return {
+      engineUsed: 'local',
+      modelName: '先归档待补标',
+      fallbackReason:
+        reasons.length > 0
+          ? `${reasons.join('；')}，已自动先归档为「待补标」避免卡住队列`
+          : '已先行归档为「待补标」，请前往错题库一键补标',
+      gradingAudits: [],
+      mistakes: fallbackMistakes,
+      reflections: [],
+    };
   }
 
   // 轻微延迟提供清晰反馈

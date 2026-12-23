@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   Sparkles,
   RefreshCw,
@@ -12,6 +13,11 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { formatGradeDisplay, type Mistake } from '../../types/schema';
+import {
+  formatReviewScheduleBadge,
+  isMistakeCleared,
+  isMistakeDueToday,
+} from '../../services/reviewQueue';
 import {
   PAPER_RATIO_PRESETS,
   PAPER_SUBJECT_OPTIONS,
@@ -84,6 +90,14 @@ export function PrintConfigPanel({
   const pushToast = useAppStore((s) => s.pushToast);
 
   const { actualCounts, actualPercentages, requestedCounts, ratioValidation, warnings } = assembled;
+  const [showClearedMistakes, setShowClearedMistakes] = useState(false);
+
+  const activeSubjectMistakes = subjectMistakes.filter((m) => !isMistakeCleared(m));
+  const clearedSubjectMistakes = subjectMistakes.filter((m) => isMistakeCleared(m));
+  const dueSubjectMistakes = subjectMistakes.filter((m) => isMistakeDueToday(m));
+  const visibleSubjectMistakes = showClearedMistakes
+    ? subjectMistakes
+    : activeSubjectMistakes;
 
   const updateRatioField = (field: keyof PaperRatioConfig, raw: string) => {
     const parsed = Number(raw);
@@ -96,14 +110,22 @@ export function PrintConfigPanel({
     (id) => !subjectMistakes.some((m) => m.id === id),
   );
 
-  const selectPendingInSubject = () => {
-    const picked = subjectMistakes
-      .filter((m) => m.status === 'pending')
-      .map((m) => m.id);
+  const selectDueTodayInSubject = () => {
+    const picked = dueSubjectMistakes.map((m) => m.id);
     onManualMistakeChange();
     setSelectedPrintMistakeIds([...otherSubjectSelectedIds, ...picked]);
     pushToast(
-      `已勾选${subjectFilter === '全部' ? '' : `「${subjectFilter}」`} ${picked.length} 道待攻克错题`,
+      `已勾选${subjectFilter === '全部' ? '' : `「${subjectFilter}」`}今日到期 ${picked.length} 题`,
+      'info',
+    );
+  };
+
+  const selectPendingInSubject = () => {
+    const picked = activeSubjectMistakes.map((m) => m.id);
+    onManualMistakeChange();
+    setSelectedPrintMistakeIds([...otherSubjectSelectedIds, ...picked]);
+    pushToast(
+      `已勾选${subjectFilter === '全部' ? '' : `「${subjectFilter}」`} ${picked.length} 道待复习错题（已排除已核销）`,
       'info',
     );
   };
@@ -503,15 +525,23 @@ export function PrintConfigPanel({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-black text-slate-800">
             原题勾选（{subjectFilter === '全部' ? '' : `${subjectFilter} `}
-            {subjectMistakes.filter((m) => selectedIds.includes(m.id)).length} / {subjectMistakes.length}）
+            {subjectMistakes.filter((m) => selectedIds.includes(m.id)).length} / {activeSubjectMistakes.length} 待复习）
           </h2>
-          <div className="flex items-center gap-2 text-[11px] font-extrabold">
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-extrabold">
+            <button
+              type="button"
+              onClick={selectDueTodayInSubject}
+              className="text-danger hover:underline cursor-pointer"
+            >
+              今日到期({dueSubjectMistakes.length})
+            </button>
+            <span className="text-slate-300">|</span>
             <button
               type="button"
               onClick={selectPendingInSubject}
               className="text-brand-dark hover:underline cursor-pointer"
             >
-              待攻克
+              待复习
             </button>
             <span className="text-slate-300">|</span>
             <button
@@ -532,14 +562,32 @@ export function PrintConfigPanel({
           </div>
         </div>
 
-        {subjectMistakes.length === 0 ? (
+        {clearedSubjectMistakes.length > 0 && (
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-mastered-light/50 border border-mastered/25 text-[11px] font-bold text-mastered-dark">
+            <span>
+              已核销 {clearedSubjectMistakes.length} 题默认不进入自动组卷原题池
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowClearedMistakes((v) => !v)}
+              className="font-black underline cursor-pointer shrink-0"
+            >
+              {showClearedMistakes ? '隐藏已核销' : '手动查看/勾选'}
+            </button>
+          </div>
+        )}
+
+        {visibleSubjectMistakes.length === 0 ? (
           <div className="py-6 text-center text-xs font-bold text-slate-400 rounded-2xl bg-canvas border border-dashed border-card-border">
-            当前学科下暂无已收录错题，可直接用「底座补盲」组卷检测
+            {clearedSubjectMistakes.length > 0
+              ? '当前学科错题已全部核销！可点上方「手动查看/勾选」或使用「底座补盲」组卷'
+              : '当前学科下暂无已收录错题，可直接用「底座补盲」组卷检测'}
           </div>
         ) : (
           <div className="space-y-2 max-h-[300px] overflow-y-auto pr-1">
-            {subjectMistakes.map((m) => {
+            {visibleSubjectMistakes.map((m) => {
               const checked = selectedIds.includes(m.id);
+              const badge = formatReviewScheduleBadge(m);
               return (
                 <button
                   key={m.id}
@@ -571,12 +619,14 @@ export function PrintConfigPanel({
                       <span
                         className={[
                           'text-[10px] font-black px-1.5 py-0.5 rounded-lg',
-                          m.status === 'mastered'
+                          badge.tone === 'cleared'
                             ? 'bg-mastered-light text-mastered-dark'
-                            : 'bg-pending-light text-pending-dark',
+                            : badge.tone === 'overdue'
+                              ? 'bg-danger-light text-danger'
+                              : 'bg-pending-light text-pending-dark',
                         ].join(' ')}
                       >
-                        {m.status === 'mastered' ? '已掌握' : '待攻克'}
+                        {badge.shortLabel}
                       </span>
                     </div>
                     <div className="text-[11px] font-semibold text-slate-500 line-clamp-1 mt-0.5">

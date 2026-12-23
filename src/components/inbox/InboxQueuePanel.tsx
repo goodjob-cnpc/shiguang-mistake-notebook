@@ -66,6 +66,7 @@ export function InboxQueuePanel() {
   const aiConfig = useAppStore((s) => s.aiConfig);
   const authToken = useAppStore((s) => s.authToken);
   const commitOrganizedResults = useAppStore((s) => s.commitOrganizedResults);
+  const drillDownToMistakes = useAppStore((s) => s.drillDownToMistakes);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const pushToast = useAppStore((s) => s.pushToast);
 
@@ -458,6 +459,22 @@ export function InboxQueuePanel() {
           )}
 
           <div className="flex flex-wrap gap-2 pt-1">
+            {lastReport.mistakes.some((m) => m.needsTagging) && (
+              <TactileButton
+                variant="warning"
+                size="sm"
+                className="w-full min-h-[40px]"
+                onClick={() =>
+                  drillDownToMistakes(
+                    { status: 'needs_tagging' },
+                    `待补标错题（${lastReport.mistakes.filter((m) => m.needsTagging).length} 条）`,
+                  )
+                }
+              >
+                <AlertTriangle className="w-3.5 h-3.5" />
+                去批量补标（{lastReport.mistakes.filter((m) => m.needsTagging).length} 条先归档条目）
+              </TactileButton>
+            )}
             <TactileButton
               variant="primary"
               size="sm"

@@ -17,6 +17,11 @@ interface QuizReportPanelProps {
   report: QuizGradeReport;
   wrongsImported: boolean;
   clearedOriginalCount?: number;
+  reviewSummary?: {
+    advancedCount: number;
+    clearedCount: number;
+    resetCount: number;
+  };
   retryLabel?: string;
   secondaryActionLabel?: string;
   onImportWrongs: () => void;
@@ -29,6 +34,7 @@ export function QuizReportPanel({
   report,
   wrongsImported,
   clearedOriginalCount = 0,
+  reviewSummary,
   retryLabel = '再来一局',
   secondaryActionLabel = '去周末 A4 打印卷',
   onImportWrongs,
@@ -64,12 +70,24 @@ export function QuizReportPanel({
                 </span>
                 · 自动点亮 <strong>{report.masteredNodeIds.length}</strong> 个知识点
               </p>
-              {clearedOriginalCount > 0 && (
-                <div className="pt-0.5">
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-mastered-light border border-mastered/30 text-mastered-dark text-xs font-black">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    已自动核销 {clearedOriginalCount} 道原错题
-                  </span>
+              {(clearedOriginalCount > 0 || reviewSummary) && (
+                <div className="pt-0.5 flex flex-wrap items-center gap-1.5">
+                  {(reviewSummary?.clearedCount ?? clearedOriginalCount) > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-mastered-light border border-mastered/30 text-mastered-dark text-xs font-black">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      连续 2 次做对 · 新核销 {reviewSummary?.clearedCount ?? clearedOriginalCount} 题
+                    </span>
+                  )}
+                  {reviewSummary && reviewSummary.advancedCount > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-brand-light border border-brand/30 text-brand-dark text-xs font-black">
+                      推进至下一复习间隔 {reviewSummary.advancedCount} 题
+                    </span>
+                  )}
+                  {reviewSummary && reviewSummary.resetCount > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-danger-light border border-danger/30 text-danger text-xs font-black">
+                      答错重回第 1 天 {reviewSummary.resetCount} 题
+                    </span>
+                  )}
                 </div>
               )}
             </div>

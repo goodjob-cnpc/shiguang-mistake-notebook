@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { formatGradeDisplay, type NavTab } from '../../types/schema';
+import { resolveAccountTheme } from '../../utils/userIdentity';
+import { getDueMistakes } from '../../services/reviewQueue';
 import { XiaoSiFox } from '../mascot/XiaoSiFox';
 import { AvatarBadge } from '../mascot/AvatarBadge';
 
@@ -50,6 +52,8 @@ export function Sidebar() {
   const inboxItems = useAppStore((s) => s.inboxItems);
 
   const pendingMistakeCount = mistakes.filter((m) => m.status === 'pending').length;
+  const dueTodayCount = getDueMistakes(mistakes).length;
+  const accountTheme = resolveAccountTheme(authUser, userProfile);
   const syncBadge =
     cloudSyncStatus === 'syncing'
       ? { label: '同步中...', cls: 'bg-brand-light text-brand-dark' }
@@ -134,31 +138,48 @@ export function Sidebar() {
             </button>
           </div>
 
-          {/* 探险家个人名片（悬停显现铅笔图标，点击随时修改） */}
+          {/* 探险家个人名片（强视觉主题区分，防止同年级账号录错人） */}
           <button
             type="button"
             onClick={() => {
               setMobileDrawerOpen(false);
               openProfileModal();
             }}
-            title="点击名片可修改个人档案"
-            className="w-full text-left p-3 rounded-3xl bg-gradient-to-br from-pending-light via-white to-brand-light/40 border-2 border-card-border border-b-4 mb-4 hover:border-pending transition cursor-pointer group"
+            title="点击名片可修改个人档案与账号主题色"
+            className={[
+              'w-full text-left p-3.5 rounded-3xl border-2 border-b-4 mb-4 transition cursor-pointer group shadow-xs',
+              accountTheme.cardGradientClass,
+              accountTheme.cardBorderClass,
+            ].join(' ')}
           >
             <div className="flex items-center justify-between gap-2 mb-2">
-              <span className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-white border border-card-border text-slate-600">
-                {userProfile.stage}探险家
+              <span
+                className={[
+                  'text-[10px] font-black px-2 py-0.5 rounded-lg inline-flex items-center gap-1',
+                  accountTheme.badgeClass,
+                ].join(' ')}
+              >
+                <span>{accountTheme.emblem}</span>
+                <span>{accountTheme.teamTag}</span>
               </span>
-              <Pencil className="w-3.5 h-3.5 text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity" />
+              <Pencil className="w-3.5 h-3.5 text-slate-400 opacity-60 group-hover:opacity-100 transition-opacity" />
             </div>
 
             <div className="flex items-center gap-2.5">
-              <AvatarBadge gender={userProfile.gender} size="sm" />
+              <AvatarBadge
+                gender={userProfile.gender}
+                themeId={accountTheme.id}
+                size="md"
+              />
               <div className="min-w-0 flex-1">
-                <div className="text-sm font-black text-slate-800 truncate">
-                  {userProfile.nickname}
+                <div className="text-lg font-black text-slate-900 truncate leading-tight tracking-tight">
+                  {userProfile.name}
                 </div>
-                <div className="text-[11px] font-bold text-brand-dark truncate">
-                  {userProfile.name} · {formatGradeDisplay(userProfile.currentGrade)}
+                <div className="text-[11px] font-extrabold text-slate-600 truncate mt-0.5">
+                  {formatGradeDisplay(userProfile.currentGrade)} · @{authUser?.username ?? 'guest'}
+                </div>
+                <div className="text-[10px] font-bold text-slate-500 truncate">
+                  {userProfile.nickname}
                 </div>
               </div>
             </div>
@@ -167,6 +188,13 @@ export function Sidebar() {
               <School className="w-3.5 h-3.5 shrink-0 text-slate-400" />
               <span className="truncate">{userProfile.school}</span>
             </div>
+
+            {dueTodayCount > 0 && (
+              <div className="mt-2 px-2.5 py-1 rounded-xl bg-danger-light/90 border border-danger/25 text-[11px] font-black text-danger flex items-center justify-between">
+                <span>⏰ 今日到期复习</span>
+                <span>{dueTodayCount} 题</span>
+              </div>
+            )}
 
             {userProfile.advancedTopics.length > 0 && (
               <div className="mt-2 flex flex-wrap gap-1">

@@ -10,6 +10,12 @@ import {
 import { DEFAULT_SYNC_ENDPOINT_URL } from '../services/aiEngine';
 import type { CloudWorkspacePayload } from '../services/authCloudApi';
 import {
+  createInitialReviewState,
+  markMistakeClearedManually,
+  recordMistakeReview,
+  restoreClearedMistake,
+} from '../services/reviewQueue';
+import {
   getStageByGrade,
   type AIConfig,
   type AuthUser,
@@ -42,8 +48,22 @@ export interface MistakeFilters {
   subject: string;
   knowledgeNodeId: string | null;
   dimension: ErrorDimension | '全部';
-  status: '全部' | 'pending' | 'mastered';
+  status: '全部' | 'due_today' | 'pending' | 'mastered' | 'needs_tagging';
   keyword: string;
+}
+
+export interface PendingPrintLaunch {
+  title: string;
+  mistakeIds: string[];
+  autoStartQuiz: boolean;
+}
+
+export interface MistakeTagPatch {
+  grade?: Grade;
+  subject?: Subject;
+  errorDimension?: ErrorDimension;
+  errorTag?: string;
+  knowledgeNodeId?: string | null;
 }
 
 export interface QuizTarget {
@@ -113,6 +133,7 @@ interface AppState extends PersistedSlice {
   selectedKnowledgeSystem: KnowledgeSystem;
   mistakeFilters: MistakeFilters;
   pendingQuizTarget: QuizTarget | null;
+  pendingPrintLaunch: PendingPrintLaunch | null;
   isProfileModalOpen: boolean;
   isSecurityModalOpen: boolean;
   isAISettingsOpen: boolean;
@@ -146,8 +167,17 @@ interface AppState extends PersistedSlice {
   setMistakeFilter: (partial: Partial<MistakeFilters>) => void;
   resetMistakeFilters: () => void;
   toggleMistakeStatus: (mistakeId: string) => void;
+  recordMistakeReviewResult: (
+    mistakeId: string,
+    isCorrect: boolean,
+    options?: { silentToast?: boolean },
+  ) => { newlyCleared: boolean; intervalDays: number; consecutiveCorrect: number } | null;
+  updateMistakeTags: (mistakeId: string, patch: MistakeTagPatch) => void;
+  batchUpdateMistakeTags: (mistakeIds: string[], patch: MistakeTagPatch) => void;
   togglePrintMistake: (mistakeId: string) => void;
   setSelectedPrintMistakeIds: (ids: string[]) => void;
+  launchReviewPaperFromDue: (mistakeIds: string[], autoStartQuiz: boolean) => void;
+  clearPendingPrintLaunch: () => void;
   launchQuizForKnowledgeNode: (node: KnowledgeNode) => void;
   clearPendingQuizTarget: () => void;
   openProfileModal: () => void;
@@ -221,6 +251,7 @@ export const useAppStore = create<AppState>()(
       selectedKnowledgeSystem: '小学数学-高思',
       mistakeFilters: { ...DEFAULT_MISTAKE_FILTERS },
       pendingQuizTarget: null,
+      pendingPrintLaunch: null,
       isProfileModalOpen: false,
       isSecurityModalOpen: false,
       isAISettingsOpen: false,
@@ -296,6 +327,7 @@ export const useAppStore = create<AppState>()(
           lastOrganizeReport: null,
           mistakeFilters: { ...DEFAULT_MISTAKE_FILTERS },
           pendingQuizTarget: null,
+          pendingPrintLaunch: null,
         });
       },
 
@@ -317,6 +349,7 @@ export const useAppStore = create<AppState>()(
           selectedTimelineGrade: DEFAULT_PROFILE.currentGrade,
           mistakeFilters: { ...DEFAULT_MISTAKE_FILTERS },
           pendingQuizTarget: null,
+          pendingPrintLaunch: null,
           isProfileModalOpen: false,
           isSecurityModalOpen: false,
           isAISettingsOpen: false,
@@ -445,9 +478,12 @@ export const useAppStore = create<AppState>()(
         const nextStatus: Mistake['status'] =
           target.status === 'mastered' ? 'pending' : 'mastered';
         const today = getTodayIsoDate();
-        const nextMistakes = state.mistakes.map((m) =>
-          m.id === mistakeId ? { ...m, status: nextStatus } : m,
-        );
+        const nextMistakes = state.mistakes.map((m) => {
+          if (m.id !== mistakeId) return m;
+          return nextStatus === 'mastered'
+            ? markMistakeClearedManually(m, today)
+            : restoreClearedMistake(m, today);
+        });
 
         let linkedNodeUpdated = false;
         let linkedNodeName = '';
@@ -497,13 +533,186 @@ export const useAppStore = create<AppState>()(
           const mapTip = linkedNodeUpdated
             ? `，知识点「${linkedNodeName}」已同步点亮`
             : '';
-          get().pushToast(`太棒了！错题已核销，智慧星 +10${mapTip}！`, 'success');
+          get().pushToast(`太棒了！错题已核销（Cleared），智慧星 +10${mapTip}！`, 'success');
         } else {
           const mapTip = linkedNodeUpdated
             ? `，知识点「${linkedNodeName}」已标记为待攻克`
             : '';
-          get().pushToast(`已恢复为待攻克状态${mapTip}`, 'info');
+          get().pushToast(`已恢复至今日待复习队列（第 1 天档）${mapTip}`, 'info');
         }
+      },
+
+      recordMistakeReviewResult: (mistakeId, isCorrect, options) => {
+        const state = get();
+        const target = state.mistakes.find((m) => m.id === mistakeId);
+        if (!target) return null;
+
+        const today = getTodayIsoDate();
+        const outcome = recordMistakeReview(target, isCorrect, today);
+        const nextMistakes = state.mistakes.map((m) =>
+          m.id === mistakeId ? outcome.mistake : m,
+        );
+
+        let linkedNodeUpdated = false;
+        let linkedNodeName = '';
+        const nodeId = target.knowledgeNodeId;
+        const nextNodes = nodeId
+          ? state.knowledgeNodes.map((node) => {
+              if (node.id !== nodeId) return node;
+              linkedNodeName = node.name;
+              if (outcome.isCleared) {
+                const hasOtherPending = nextMistakes.some(
+                  (m) => m.knowledgeNodeId === nodeId && m.status === 'pending',
+                );
+                if (!hasOtherPending && node.status !== 'mastered') {
+                  linkedNodeUpdated = true;
+                  return {
+                    ...node,
+                    status: 'mastered' as const,
+                    source: 'mistake_linked' as const,
+                    updatedAt: today,
+                  };
+                }
+              } else if (!isCorrect && node.status !== 'need_work') {
+                linkedNodeUpdated = true;
+                return {
+                  ...node,
+                  status: 'need_work' as const,
+                  source: 'mistake_linked' as const,
+                  updatedAt: today,
+                };
+              }
+              return node;
+            })
+          : state.knowledgeNodes;
+
+        const starDelta = isCorrect ? (outcome.newlyCleared ? 10 : 5) : 0;
+        set({
+          mistakes: nextMistakes,
+          knowledgeNodes: nextNodes,
+          userProfile:
+            starDelta > 0
+              ? { ...state.userProfile, stars: state.userProfile.stars + starDelta }
+              : state.userProfile,
+        });
+
+        if (!options?.silentToast) {
+          if (isCorrect) {
+            if (outcome.newlyCleared) {
+              const mapTip = linkedNodeUpdated
+                ? `，知识点「${linkedNodeName}」已同步点亮`
+                : '';
+              get().pushToast(
+                `连续 2 次独立做对！错题正式核销（Cleared），智慧星 +10${mapTip}！`,
+                'success',
+              );
+            } else {
+              get().pushToast(
+                `独立做对！已推进至 ${outcome.intervalDays} 天间隔（当前 ${outcome.consecutiveCorrect}/2，下次 ${outcome.nextReviewDate}），智慧星 +5`,
+                'success',
+              );
+            }
+          } else {
+            get().pushToast(
+              `答错已重置回第 1 天复习间隔（下次 ${outcome.nextReviewDate}，连对归零），继续加油！`,
+              'warning',
+            );
+          }
+        }
+
+        return {
+          newlyCleared: outcome.newlyCleared,
+          intervalDays: outcome.intervalDays,
+          consecutiveCorrect: outcome.consecutiveCorrect,
+        };
+      },
+
+      updateMistakeTags: (mistakeId, patch) => {
+        get().batchUpdateMistakeTags([mistakeId], patch);
+      },
+
+      batchUpdateMistakeTags: (mistakeIds, patch) => {
+        if (mistakeIds.length === 0) return;
+        const idSet = new Set(mistakeIds);
+        const today = getTodayIsoDate();
+        const linkedKpId = patch.knowledgeNodeId;
+
+        set((state) => {
+          const nextMistakes = state.mistakes.map((m) => {
+            if (!idSet.has(m.id)) return m;
+            const nextGrade = patch.grade ?? m.grade;
+            const nextSubject = patch.subject ?? m.subject;
+            const nextDim = patch.errorDimension ?? m.errorDimension;
+            const nextTag = patch.errorTag?.trim() || (m.errorTag === '待补标' ? '已补标巩固' : m.errorTag);
+            const nextKp =
+              patch.knowledgeNodeId !== undefined ? patch.knowledgeNodeId : m.knowledgeNodeId;
+            return {
+              ...m,
+              grade: nextGrade,
+              stage: getStageByGrade(nextGrade),
+              subject: nextSubject,
+              errorDimension: nextDim,
+              errorTag: nextTag,
+              knowledgeNodeId: nextKp,
+              needsTagging: false,
+              taggingReason: undefined,
+              updatedAt: today,
+            };
+          });
+
+          const nextNodes = linkedKpId
+            ? state.knowledgeNodes.map((n) =>
+                n.id === linkedKpId && n.status === 'unverified'
+                  ? {
+                      ...n,
+                      status: 'need_work' as const,
+                      source: 'mistake_linked' as const,
+                      updatedAt: today,
+                    }
+                  : n,
+              )
+            : state.knowledgeNodes;
+
+          return {
+            mistakes: nextMistakes,
+            knowledgeNodes: nextNodes,
+          };
+        });
+
+        get().pushToast(
+          mistakeIds.length === 1
+            ? '补标完成！已同步更新错题分类与云端档案'
+            : `已批量完成 ${mistakeIds.length} 道错题的补标与归类！`,
+          'success',
+        );
+      },
+
+      launchReviewPaperFromDue: (mistakeIds, autoStartQuiz) => {
+        const cleanIds = Array.from(new Set(mistakeIds));
+        if (cleanIds.length === 0) {
+          get().pushToast('今天没有到期的复习错题啦！', 'info');
+          return;
+        }
+        set({
+          selectedPrintMistakeIds: cleanIds,
+          pendingPrintLaunch: {
+            title: `拾光 · 今日到期错题核销复习卷（${cleanIds.length}题）`,
+            mistakeIds: cleanIds,
+            autoStartQuiz,
+          },
+          activeTab: 'print',
+          isMobileDrawerOpen: false,
+        });
+        get().pushToast(
+          autoStartQuiz
+            ? `已载入今日到期 ${cleanIds.length} 题，即将开启在线核销闯关！`
+            : `已用今日到期 ${cleanIds.length} 题生成复习卷，可直接打印或在线作答`,
+          'success',
+        );
+      },
+
+      clearPendingPrintLaunch: () => {
+        set({ pendingPrintLaunch: null });
       },
 
       togglePrintMistake: (mistakeId) => {
@@ -612,19 +821,28 @@ export const useAppStore = create<AppState>()(
 
       commitOrganizedResults: (newMistakes, newReflections, processedIds) => {
         const processedSet = new Set(processedIds);
+        const today = getTodayIsoDate();
+        const normalizedMistakes = newMistakes.map((m) =>
+          m.reviewState
+            ? m
+            : {
+                ...m,
+                updatedAt: m.updatedAt ?? today,
+                reviewState: createInitialReviewState(m.createdAt || today, today),
+              },
+        );
         const linkedKpIds = new Set(
-          newMistakes
+          normalizedMistakes
             .map((m) => m.knowledgeNodeId)
             .filter((id): id is string => Boolean(id)),
         );
-        const today = getTodayIsoDate();
         const starReward = processedIds.length * 5;
 
         set((state) => ({
-          mistakes: [...newMistakes, ...state.mistakes],
+          mistakes: [...normalizedMistakes, ...state.mistakes],
           selectedPrintMistakeIds: Array.from(
             new Set([
-              ...newMistakes.map((m) => m.id),
+              ...normalizedMistakes.map((m) => m.id),
               ...state.selectedPrintMistakeIds,
             ]),
           ),
@@ -683,17 +901,27 @@ export const useAppStore = create<AppState>()(
 
       importQuizWrongsToMistakes: (newMistakes) => {
         if (newMistakes.length === 0) return;
+        const today = getTodayIsoDate();
+        const withReview = newMistakes.map((m) =>
+          m.reviewState
+            ? m
+            : {
+                ...m,
+                updatedAt: m.updatedAt ?? today,
+                reviewState: createInitialReviewState(m.createdAt || today, today),
+              },
+        );
         set((state) => ({
-          mistakes: [...newMistakes, ...state.mistakes],
+          mistakes: [...withReview, ...state.mistakes],
           selectedPrintMistakeIds: Array.from(
             new Set([
-              ...newMistakes.map((m) => m.id),
+              ...withReview.map((m) => m.id),
               ...state.selectedPrintMistakeIds,
             ]),
           ),
         }));
         get().pushToast(
-          `已将 ${newMistakes.length} 道闯关错题收入错题本并加入 A4 打印队列！`,
+          `已将 ${withReview.length} 道闯关错题收入复习队列并加入 A4 打印待选！`,
           'success',
         );
       },
@@ -769,6 +997,7 @@ export const useAppStore = create<AppState>()(
           },
           mistakeFilters: { ...DEFAULT_MISTAKE_FILTERS },
           pendingQuizTarget: null,
+          pendingPrintLaunch: null,
           isProfileModalOpen: false,
         }));
         get().pushToast(
@@ -793,6 +1022,7 @@ export const useAppStore = create<AppState>()(
           },
           mistakeFilters: { ...DEFAULT_MISTAKE_FILTERS },
           pendingQuizTarget: null,
+          pendingPrintLaunch: null,
           isProfileModalOpen: false,
         }));
         get().pushToast('已载入演示示例数据（档案与 AI 配置保持不变）', 'info');
@@ -806,6 +1036,7 @@ export const useAppStore = create<AppState>()(
           selectedKnowledgeSystem: '小学数学-高思',
           mistakeFilters: { ...DEFAULT_MISTAKE_FILTERS },
           pendingQuizTarget: null,
+          pendingPrintLaunch: null,
           isProfileModalOpen: false,
         }));
         get().pushToast('已恢复纯净初始状态（AI 与云同步配置已保留）', 'info');

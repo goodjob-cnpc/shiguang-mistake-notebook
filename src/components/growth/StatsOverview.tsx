@@ -1,5 +1,6 @@
 import { BookOpen, CheckCircle2, MessageSquareText, Star } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
+import { getReviewQueueStats } from '../../services/reviewQueue';
 
 export function StatsOverview() {
   const mistakes = useAppStore((s) => s.mistakes);
@@ -7,9 +8,10 @@ export function StatsOverview() {
   const knowledgeNodes = useAppStore((s) => s.knowledgeNodes);
   const userProfile = useAppStore((s) => s.userProfile);
 
-  const totalMistakes = mistakes.length;
-  const masteredMistakes = mistakes.filter((m) => m.status === 'mastered').length;
-  const pendingMistakes = totalMistakes - masteredMistakes;
+  const queueStats = getReviewQueueStats(mistakes);
+  const totalMistakes = queueStats.total;
+  const masteredMistakes = queueStats.clearedCount;
+  const pendingMistakes = queueStats.activeQueueCount;
   const masteredRate =
     totalMistakes > 0 ? Math.round((masteredMistakes / totalMistakes) * 100) : 0;
 
@@ -34,14 +36,14 @@ export function StatsOverview() {
           <span className="text-xs font-bold text-slate-400 ml-1">题</span>
         </div>
         <div className="text-[11px] font-bold text-brand-dark mt-1">
-          待攻克 {pendingMistakes} 题 · 全科归档
+          今日到期 {queueStats.dueTodayCount} 题 · 待复习 {pendingMistakes} 题
         </div>
       </div>
 
-      {/* 2. 已消灭掌握率 */}
+      {/* 2. 已核销（Cleared）掌握率 */}
       <div className="card-pop bg-white rounded-3xl p-4 sm:p-5 border-2 border-card-border border-b-4">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-extrabold text-slate-500">已消灭掌握率</span>
+          <span className="text-xs font-extrabold text-slate-500">已核销率（Cleared）</span>
           <span className="w-9 h-9 rounded-2xl bg-mastered-light text-mastered-dark inline-flex items-center justify-center shrink-0">
             <CheckCircle2 className="w-4 h-4" />
           </span>

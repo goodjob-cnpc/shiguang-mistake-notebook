@@ -141,3 +141,49 @@ test('assembleSmartPaper handles pure blindspot 0/0/100 for middle-school physic
   assert.equal(paper.blindspotQuestions[0].grade, '初一');
   assert.equal(paper.warnings.some((w) => w.section === 'blindspot' && w.shortBy === 1), true);
 });
+
+test('assembleSmartPaper excludes Cleared mistakes from default auto-assembly pool while allowing explicit manual selection', () => {
+  const mistakes = [
+    makeMistake('m_pending_1', '六年级', '数学', 'pending', 1),
+    makeMistake('m_cleared_1', '六年级', '数学', 'mastered', 1),
+    makeMistake('m_cleared_2', '六年级', '数学', 'mastered', 1),
+  ];
+
+  // 默认自动组卷：目标原题 3 题，但 2 道已核销默认不入原题池，仅抽取 1 道待复习并明确告警缺 2 题
+  const autoPaper = assembleSmartPaper({
+    mistakes,
+    knowledgeNodes: CURRICULUM_KNOWLEDGE_NODES,
+    blindspotBank: BLINDSPOT_BANK,
+    subjectFilter: '数学',
+    targetGrade: '六年级',
+    ratio: { original: 100, variant: 0, blindspot: 0 },
+    targetTotal: 3,
+    includeVariants: false,
+    includeBlindspot: false,
+    blindspotOffset: 0,
+  });
+  assert.deepEqual(
+    autoPaper.selectedMistakes.map((m) => m.id),
+    ['m_pending_1'],
+  );
+  assert.equal(autoPaper.warnings.some((w) => w.section === 'original' && w.shortBy === 2), true);
+
+  // 手动显式勾选已核销错题仍允许查看/组卷
+  const manualPaper = assembleSmartPaper({
+    mistakes,
+    knowledgeNodes: CURRICULUM_KNOWLEDGE_NODES,
+    blindspotBank: BLINDSPOT_BANK,
+    subjectFilter: '数学',
+    targetGrade: '六年级',
+    ratio: { original: 100, variant: 0, blindspot: 0 },
+    targetTotal: 2,
+    includeVariants: false,
+    includeBlindspot: false,
+    blindspotOffset: 0,
+    manualSelectedIds: ['m_pending_1', 'm_cleared_1'],
+  });
+  assert.deepEqual(
+    manualPaper.selectedMistakes.map((m) => m.id),
+    ['m_pending_1', 'm_cleared_1'],
+  );
+});

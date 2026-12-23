@@ -6,6 +6,12 @@ import type {
   Subject,
 } from '../types/schema';
 import type { BlindspotQuestion } from '../data/blindspotBank';
+import {
+  ensureReviewState,
+  getLocalTodayIso,
+  isMistakeCleared,
+  isMistakeDueToday,
+} from './reviewQueue.ts';
 
 export type PaperSubjectFilter = '全部' | Subject;
 
@@ -100,6 +106,10 @@ export interface AssembleSmartPaperParams {
   /** 若提供 manualSelectedIds，则按用户勾选的原题组卷，但仍计算配比偏差与题量不足提示 */
   manualSelectedIds?: string[];
   manualBlindspotCount?: number;
+  /** 自动组卷原题池默认排除已核销（Cleared）错题；仅当显式传入 true 时才纳入 */
+  includeClearedInPool?: boolean;
+  /** 可选参考日期（YYYY-MM-DD），用于优先排布今日到期错题 */
+  todayIso?: string;
 }
 
 export interface AssembledPaperResult {
@@ -261,16 +271,30 @@ export function assembleSmartPaper({
   blindspotOffset,
   manualSelectedIds,
   manualBlindspotCount,
+  includeClearedInPool = false,
+  todayIso,
 }: AssembleSmartPaperParams): AssembledPaperResult {
+  const today = todayIso ?? getLocalTodayIso();
   const ratioValidation = validatePaperRatio(ratio);
   const subjectMistakes = mistakes.filter((m) =>
     matchesPaperSubject(m.subject, subjectFilter),
   );
-  // 待攻克优先，已掌握靠后
-  const orderedSubjectMistakes = [
-    ...subjectMistakes.filter((m) => m.status === 'pending'),
-    ...subjectMistakes.filter((m) => m.status !== 'pending'),
-  ];
+  // 已核销（Cleared）错题默认不进入自动组卷原题池；未核销错题按「今日到期/越逾期越优先」排序
+  const eligiblePoolMistakes = includeClearedInPool
+    ? subjectMistakes
+    : subjectMistakes.filter((m) => !isMistakeCleared(m));
+
+  const orderedSubjectMistakes = [...eligiblePoolMistakes].sort((a, b) => {
+    const clearedA = isMistakeCleared(a) ? 1 : 0;
+    const clearedB = isMistakeCleared(b) ? 1 : 0;
+    if (clearedA !== clearedB) return clearedA - clearedB;
+    const dueA = isMistakeDueToday(a, today) ? 0 : 1;
+    const dueB = isMistakeDueToday(b, today) ? 0 : 1;
+    if (dueA !== dueB) return dueA - dueB;
+    const nextA = ensureReviewState(a, today).nextReviewDate ?? today;
+    const nextB = ensureReviewState(b, today).nextReviewDate ?? today;
+    return nextA.localeCompare(nextB);
+  });
 
   const blindspotPool = getBlindspotPoolForSubject(
     blindspotBank,

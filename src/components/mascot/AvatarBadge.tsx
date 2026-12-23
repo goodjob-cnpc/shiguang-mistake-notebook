@@ -1,8 +1,10 @@
-import type { Gender } from '../../types/schema';
+import type { AccountThemeId, Gender } from '../../types/schema';
+import { ACCOUNT_THEME_MAP } from '../../utils/userIdentity';
 import { XiaoSiFox } from './XiaoSiFox';
 
 interface AvatarBadgeProps {
   gender: Gender;
+  themeId?: AccountThemeId;
   size?: 'sm' | 'md' | 'lg';
   className?: string;
 }
@@ -13,12 +15,22 @@ const SIZE_MAP = {
   lg: { box: 'w-16 h-16 rounded-3xl', svg: 46 },
 };
 
-/** 性别联动的卡通探险家头像 */
-export function AvatarBadge({ gender, size = 'md', className = '' }: AvatarBadgeProps) {
+/** 性别 + 账号主题色联动的卡通探险家头像（同年级同性别账号亦有清晰配色区分） */
+export function AvatarBadge({
+  gender,
+  themeId,
+  size = 'md',
+  className = '',
+}: AvatarBadgeProps) {
   const cfg = SIZE_MAP[size];
+  const theme = themeId ? ACCOUNT_THEME_MAP[themeId] : null;
+  const accent = theme?.accentHex ?? (gender === 'girl' ? '#8B5CF6' : '#3B82F6');
+  const accentDark = theme?.accentDarkHex ?? (gender === 'girl' ? '#6D28D9' : '#1D4ED8');
+  const pinColor = themeId === 'emerald' ? '#FACC15' : themeId === 'amber' ? '#2563EB' : '#F59E0B';
 
-  const bgClass =
-    gender === 'girl'
+  const bgClass = theme
+    ? theme.avatarBgClass
+    : gender === 'girl'
       ? 'bg-gradient-to-br from-rose-100 to-purple-100 border-purple-300 border-b-advanced'
       : gender === 'secret'
         ? 'bg-gradient-to-br from-amber-100 to-orange-100 border-amber-300 border-b-pending'
@@ -48,8 +60,8 @@ export function AvatarBadge({ gender, size = 'md', className = '' }: AvatarBadge
           <circle cx="15" cy="20" r="8" fill="#4B3621" />
           <circle cx="49" cy="20" r="8" fill="#4B3621" />
           {/* 发带蝴蝶结 */}
-          <circle cx="21" cy="18" r="3" fill="#8B5CF6" />
-          <circle cx="43" cy="18" r="3" fill="#8B5CF6" />
+          <circle cx="21" cy="18" r="3" fill={accent} />
+          <circle cx="43" cy="18" r="3" fill={accent} />
           {/* 脸蛋 */}
           <circle cx="32" cy="34" r="19" fill="#FDE4C8" stroke="#7C4D2B" strokeWidth="2" />
           {/* 刘海 */}
@@ -65,7 +77,7 @@ export function AvatarBadge({ gender, size = 'md', className = '' }: AvatarBadge
           {/* 微笑 */}
           <path d="M27 42 Q32 47 37 42" fill="none" stroke="#9A3412" strokeWidth="2.2" strokeLinecap="round" />
           {/* 探险披风 */}
-          <path d="M16 58 Q32 48 48 58" fill="#8B5CF6" stroke="#6D28D9" strokeWidth="2" strokeLinejoin="round" />
+          <path d="M16 58 Q32 48 48 58" fill={accent} stroke={accentDark} strokeWidth="2" strokeLinejoin="round" />
         </svg>
       ) : (
         <svg
@@ -77,9 +89,9 @@ export function AvatarBadge({ gender, size = 'md', className = '' }: AvatarBadge
           aria-label="男孩探险家头像"
         >
           {/* 探险棒球帽 */}
-          <path d="M13 28 Q16 11 32 11 Q48 11 51 28 Z" fill="#3B82F6" stroke="#1D4ED8" strokeWidth="2" />
-          <path d="M11 27 Q32 23 55 28 L53 31 Q32 27 11 30 Z" fill="#1D4ED8" />
-          <circle cx="32" cy="18" r="3" fill="#F59E0B" />
+          <path d="M13 28 Q16 11 32 11 Q48 11 51 28 Z" fill={accent} stroke={accentDark} strokeWidth="2" />
+          <path d="M11 27 Q32 23 55 28 L53 31 Q32 27 11 30 Z" fill={accentDark} />
+          <circle cx="32" cy="18" r="3" fill={pinColor} />
           {/* 脸蛋 */}
           <circle cx="32" cy="36" r="18" fill="#FDE4C8" stroke="#7C4D2B" strokeWidth="2" />
           {/* 头发 */}
@@ -95,8 +107,8 @@ export function AvatarBadge({ gender, size = 'md', className = '' }: AvatarBadge
           {/* 微笑 */}
           <path d="M26.5 44 Q32 49 37.5 44" fill="none" stroke="#9A3412" strokeWidth="2.2" strokeLinecap="round" />
           {/* 探险领巾 */}
-          <path d="M17 58 Q32 49 47 58" fill="#3B82F6" stroke="#1D4ED8" strokeWidth="2" strokeLinejoin="round" />
-          <polygon points="32,51 28,58 36,58" fill="#F59E0B" />
+          <path d="M17 58 Q32 49 47 58" fill={accent} stroke={accentDark} strokeWidth="2" strokeLinejoin="round" />
+          <polygon points="32,51 28,58 36,58" fill={pinColor} />
         </svg>
       )}
     </div>

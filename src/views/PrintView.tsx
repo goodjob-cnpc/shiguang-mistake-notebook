@@ -42,10 +42,14 @@ export function PrintView() {
   const mistakes = useAppStore((s) => s.mistakes);
   const knowledgeNodes = useAppStore((s) => s.knowledgeNodes);
   const selectedIds = useAppStore((s) => s.selectedPrintMistakeIds);
+  const pendingPrintLaunch = useAppStore((s) => s.pendingPrintLaunch);
+  const clearPendingPrintLaunch = useAppStore((s) => s.clearPendingPrintLaunch);
   const setSelectedPrintMistakeIds = useAppStore(
     (s) => s.setSelectedPrintMistakeIds,
   );
-  const toggleMistakeStatus = useAppStore((s) => s.toggleMistakeStatus);
+  const recordMistakeReviewResult = useAppStore(
+    (s) => s.recordMistakeReviewResult,
+  );
   const commitQuizResult = useAppStore((s) => s.commitQuizResult);
   const importQuizWrongsToMistakes = useAppStore(
     (s) => s.importQuizWrongsToMistakes,
@@ -72,6 +76,11 @@ export function PrintView() {
   const [report, setReport] = useState<QuizGradeReport | null>(null);
   const [wrongsImported, setWrongsImported] = useState(false);
   const [clearedCount, setClearedCount] = useState(0);
+  const [reviewSummary, setReviewSummary] = useState<{
+    advancedCount: number;
+    clearedCount: number;
+    resetCount: number;
+  } | null>(null);
 
   // 切换登录账号时，彻底重置当前账号的本地组卷配置状态，防止串号残留
   useEffect(() => {
@@ -92,7 +101,48 @@ export function PrintView() {
     setReport(null);
     setWrongsImported(false);
     setClearedCount(0);
+    setReviewSummary(null);
   }, [authUser?.id]);
+
+  // 响应首页「今日待复习清单」一键生成复习卷 / 一键在线闯关核销
+  useEffect(() => {
+    if (!pendingPrintLaunch) return;
+    const idSet = new Set(pendingPrintLaunch.mistakeIds);
+    const dueSelected = mistakes.filter((m) => idSet.has(m.id));
+    setPaperTitle(pendingPrintLaunch.title);
+    setSubjectFilter('全部');
+    setIsAutoRatioMode(false);
+    setIncludeVariants(true);
+    setIncludeBlindspot(false);
+    setIncludeAnswers(true);
+    setSelectedPrintMistakeIds(dueSelected.map((m) => m.id));
+    clearPendingPrintLaunch();
+
+    if (pendingPrintLaunch.autoStartQuiz && dueSelected.length > 0) {
+      const { questions, originMap: nextOriginMap } = buildPaperQuiz({
+        selectedMistakes: dueSelected,
+        includeVariants: false,
+        blindspotQuestions: [],
+        knowledgeNodes,
+      });
+      if (questions.length > 0) {
+        setQuizQuestions(questions);
+        setOriginMap(nextOriginMap);
+        setAnswers({});
+        setReport(null);
+        setWrongsImported(false);
+        setClearedCount(0);
+        setReviewSummary(null);
+        setMode('active');
+      }
+    }
+  }, [
+    pendingPrintLaunch,
+    mistakes,
+    knowledgeNodes,
+    setSelectedPrintMistakeIds,
+    clearPendingPrintLaunch,
+  ]);
 
   const subjectMistakes = useMemo(
     () => mistakes.filter((m) => matchesPaperSubject(m.subject, subjectFilter)),
@@ -214,6 +264,7 @@ export function PrintView() {
     setReport(null);
     setWrongsImported(false);
     setClearedCount(0);
+    setReviewSummary(null);
     setMode('active');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -243,19 +294,29 @@ export function PrintView() {
       wrongMistakesDraft: filteredWrongDrafts,
     };
 
-    const clearedOriginalIds = new Set<string>();
+    const processedOriginalIds = new Set<string>();
+    let newlyClearedCount = 0;
+    let advancedCount = 0;
+    let resetCount = 0;
     rawGraded.details.forEach((d) => {
-      if (!d.isCorrect) return;
       const origin = originMap[d.question.id];
       if (origin?.section !== 'original' || !origin.sourceMistakeId) return;
-      if (clearedOriginalIds.has(origin.sourceMistakeId)) return;
-      const targetMistake = mistakes.find((m) => m.id === origin.sourceMistakeId);
-      if (targetMistake && targetMistake.status === 'pending') {
-        clearedOriginalIds.add(origin.sourceMistakeId);
+      if (processedOriginalIds.has(origin.sourceMistakeId)) return;
+      processedOriginalIds.add(origin.sourceMistakeId);
+      const outcome = recordMistakeReviewResult(origin.sourceMistakeId, d.isCorrect, {
+        silentToast: true,
+      });
+      if (!outcome) return;
+      if (d.isCorrect) {
+        if (outcome.newlyCleared) {
+          newlyClearedCount += 1;
+        } else {
+          advancedCount += 1;
+        }
+      } else {
+        resetCount += 1;
       }
     });
-
-    clearedOriginalIds.forEach((id) => toggleMistakeStatus(id));
 
     const firstMistake = assembled.selectedMistakes[0];
     const firstQuestion = quizQuestions[0];
@@ -279,15 +340,21 @@ export function PrintView() {
       finalReport.earnedStars,
     );
 
-    setClearedCount(clearedOriginalIds.size);
+    setClearedCount(newlyClearedCount);
+    setReviewSummary(
+      processedOriginalIds.size > 0
+        ? { advancedCount, clearedCount: newlyClearedCount, resetCount }
+        : null,
+    );
     setReport(finalReport);
     setMode('report');
     window.scrollTo({ top: 0, behavior: 'smooth' });
 
-    const clearedTip =
-      clearedOriginalIds.size > 0
-        ? `，已自动核销 ${clearedOriginalIds.size} 道原错题`
-        : '';
+    const queueParts: string[] = [];
+    if (newlyClearedCount > 0) queueParts.push(`新核销 ${newlyClearedCount} 题`);
+    if (advancedCount > 0) queueParts.push(`推进间隔 ${advancedCount} 题`);
+    if (resetCount > 0) queueParts.push(`答错重回第 1 天 ${resetCount} 题`);
+    const clearedTip = queueParts.length > 0 ? `（队列更新：${queueParts.join('、')}）` : '';
     pushToast(
       `本卷批改完成！得分 ${finalReport.score} 分，+${finalReport.earnedStars} 智慧星${clearedTip}`,
       'success',
@@ -323,6 +390,7 @@ export function PrintView() {
           report={report}
           wrongsImported={wrongsImported}
           clearedOriginalCount={clearedCount}
+          reviewSummary={reviewSummary ?? undefined}
           retryLabel="重做本卷"
           secondaryActionLabel="返回组卷与打印预览"
           onImportWrongs={handleImportWrongs}

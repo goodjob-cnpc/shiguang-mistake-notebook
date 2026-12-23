@@ -4,9 +4,11 @@ import { useAppStore } from '../../store/useAppStore';
 import { PRESET_ADVANCED_TOPICS } from '../../data/seed';
 import {
   ALL_GRADES,
+  type AccountThemeId,
   type Gender,
   type Grade,
 } from '../../types/schema';
+import { ACCOUNT_THEME_LIST, resolveAccountTheme } from '../../utils/userIdentity';
 import { AvatarBadge } from '../mascot/AvatarBadge';
 import { TactileButton } from '../ui/TactileButton';
 
@@ -18,6 +20,7 @@ const GENDER_OPTIONS: { value: Gender; label: string; desc: string }[] = [
 
 export function ProfileModal() {
   const isOpen = useAppStore((s) => s.isProfileModalOpen);
+  const authUser = useAppStore((s) => s.authUser);
   const userProfile = useAppStore((s) => s.userProfile);
   const closeProfileModal = useAppStore((s) => s.closeProfileModal);
   const updateProfile = useAppStore((s) => s.updateProfile);
@@ -28,6 +31,9 @@ export function ProfileModal() {
   const [name, setName] = useState(userProfile.name);
   const [nickname, setNickname] = useState(userProfile.nickname);
   const [gender, setGender] = useState<Gender>(userProfile.gender);
+  const [themeId, setThemeId] = useState<AccountThemeId>(
+    resolveAccountTheme(authUser, userProfile).id,
+  );
   const [school, setSchool] = useState(userProfile.school);
   const [currentGrade, setCurrentGrade] = useState<Grade>(userProfile.currentGrade);
   const [motto, setMotto] = useState(userProfile.motto);
@@ -40,6 +46,7 @@ export function ProfileModal() {
       setName(userProfile.name);
       setNickname(userProfile.nickname);
       setGender(userProfile.gender);
+      setThemeId(resolveAccountTheme(authUser, userProfile).id);
       setSchool(userProfile.school);
       setCurrentGrade(userProfile.currentGrade);
       setMotto(userProfile.motto);
@@ -93,6 +100,7 @@ export function ProfileModal() {
       name: cleanName,
       nickname: cleanNickname,
       gender,
+      themeId,
       school: cleanSchool,
       currentGrade,
       motto: motto.trim() || '画图审题不着急，步步稳赢！',
@@ -122,7 +130,7 @@ export function ProfileModal() {
         {/* 头部 */}
         <div className="flex items-start justify-between gap-3 pb-4 mb-4 border-b-2 border-card-border">
           <div className="flex items-center gap-3">
-            <AvatarBadge gender={gender} size="md" />
+            <AvatarBadge gender={gender} themeId={themeId} size="md" />
             <div>
               <h2
                 id="profile-modal-title"
@@ -205,13 +213,44 @@ export function ProfileModal() {
                         : 'bg-white border-card-border text-slate-600 hover:bg-pending-light/40',
                     ].join(' ')}
                   >
-                    <AvatarBadge gender={opt.value} size="sm" className="w-8 h-8 rounded-xl border-b-2" />
+                    <AvatarBadge gender={opt.value} themeId={themeId} size="sm" className="w-8 h-8 rounded-xl border-b-2" />
                     <div className="text-center sm:text-left leading-tight">
                       <div className="text-xs font-black">{opt.label}</div>
                       <div className="text-[10px] font-semibold opacity-75 hidden sm:block">
                         {opt.desc}
                       </div>
                     </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 专属主题色（多用户尤其是同年级账号强视觉区分） */}
+          <div>
+            <span className="block text-xs font-extrabold text-slate-700 mb-1.5">
+              专属主题色 <span className="text-brand font-bold">（同年级账号一眼区分，防录错人）</span>
+            </span>
+            <div className="grid grid-cols-5 gap-2">
+              {ACCOUNT_THEME_LIST.map((t) => {
+                const active = themeId === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setThemeId(t.id)}
+                    className={[
+                      'min-h-[42px] px-2 py-1.5 rounded-2xl border-2 text-[11px] font-black transition cursor-pointer flex flex-col items-center justify-center gap-1',
+                      active
+                        ? `${t.ribbonBgClass} ${t.cardBorderClass} ${t.ribbonTextClass} border-b-4`
+                        : 'bg-white border-card-border text-slate-500 hover:bg-canvas',
+                    ].join(' ')}
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      <span className={`w-2.5 h-2.5 rounded-full ${t.dotClass}`} />
+                      <span>{t.emblem}</span>
+                    </span>
+                    <span className="truncate">{t.teamTag}</span>
                   </button>
                 );
               })}

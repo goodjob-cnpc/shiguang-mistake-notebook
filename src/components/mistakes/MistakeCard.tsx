@@ -12,13 +12,38 @@ import {
   Eye,
   EyeOff,
   Rocket,
+  RotateCcw,
+  Tag,
+  CalendarClock,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
-import { formatGradeDisplay, type Mistake } from '../../types/schema';
+import {
+  ALL_GRADES,
+  formatGradeDisplay,
+  type ErrorDimension,
+  type Grade,
+  type Mistake,
+  type Subject,
+} from '../../types/schema';
+import {
+  formatReviewScheduleBadge,
+  isMistakeCleared,
+} from '../../services/reviewQueue';
 import { MathText } from '../ui/MathText';
 import { TactileButton } from '../ui/TactileButton';
 import { XiaoSiFox } from '../mascot/XiaoSiFox';
 import { MistakeDiagram } from './MistakeDiagram';
+
+const TAG_SUBJECT_OPTIONS: Subject[] = [
+  '数学',
+  '语文',
+  '英语',
+  '英语 KET/PET',
+  '物理',
+  '化学',
+  '科学',
+];
+const TAG_DIMENSION_OPTIONS: ErrorDimension[] = ['审题', '方法', '习惯', '心理'];
 
 interface MistakeCardProps {
   mistake: Mistake;
@@ -29,13 +54,23 @@ export function MistakeCard({ mistake, onPreviewOriginal }: MistakeCardProps) {
   const knowledgeNodes = useAppStore((s) => s.knowledgeNodes);
   const reflections = useAppStore((s) => s.reflections);
   const toggleMistakeStatus = useAppStore((s) => s.toggleMistakeStatus);
+  const recordMistakeReviewResult = useAppStore((s) => s.recordMistakeReviewResult);
+  const updateMistakeTags = useAppStore((s) => s.updateMistakeTags);
   const selectedPrintMistakeIds = useAppStore((s) => s.selectedPrintMistakeIds);
   const togglePrintMistake = useAppStore((s) => s.togglePrintMistake);
 
   const [variantsExpanded, setVariantsExpanded] = useState(false);
   const [revealedAnswers, setRevealedAnswers] = useState<Record<number, boolean>>({});
+  const [editingTags, setEditingTags] = useState(false);
+  const [tagGrade, setTagGrade] = useState<Grade>(mistake.grade);
+  const [tagSubject, setTagSubject] = useState<Subject>(mistake.subject);
+  const [tagDimension, setTagDimension] = useState<ErrorDimension>(mistake.errorDimension);
+  const [tagLabel, setTagLabel] = useState(
+    mistake.errorTag === '待补标' ? '' : mistake.errorTag,
+  );
 
-  const isMastered = mistake.status === 'mastered';
+  const isMastered = isMistakeCleared(mistake);
+  const reviewBadge = formatReviewScheduleBadge(mistake);
   const isInPrint = selectedPrintMistakeIds.includes(mistake.id);
   const linkedNode = mistake.knowledgeNodeId
     ? knowledgeNodes.find((n) => n.id === mistake.knowledgeNodeId)
@@ -105,12 +140,52 @@ export function MistakeCard({ mistake, onPreviewOriginal }: MistakeCardProps) {
               知识点：{linkedNode.name}
             </span>
           )}
+          {mistake.needsTagging && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-100 text-amber-950 border border-amber-400 text-[11px] font-black">
+              <Tag className="w-3 h-3" />
+              待补标
+            </span>
+          )}
+          <span
+            title={reviewBadge.detailLabel}
+            className={[
+              'inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-black border',
+              reviewBadge.tone === 'cleared'
+                ? 'bg-mastered-light text-mastered-dark border-mastered/40'
+                : reviewBadge.tone === 'overdue'
+                  ? 'bg-danger-light text-danger border-danger/35'
+                  : reviewBadge.tone === 'due_today'
+                    ? 'bg-pending-light text-pending-dark border-pending/40'
+                    : 'bg-brand-light/70 text-brand-dark border-brand/30',
+            ].join(' ')}
+          >
+            <CalendarClock className="w-3 h-3" />
+            {reviewBadge.shortLabel}
+          </span>
           <span className="text-[11px] font-bold text-slate-400">
             {mistake.source} · {mistake.createdAt}
           </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {mistake.needsTagging && (
+            <TactileButton
+              variant="warning"
+              size="sm"
+              onClick={() => {
+                setTagGrade(mistake.grade);
+                setTagSubject(mistake.subject);
+                setTagDimension(mistake.errorDimension);
+                setTagLabel(mistake.errorTag === '待补标' ? '' : mistake.errorTag);
+                setEditingTags((v) => !v);
+              }}
+              className="min-h-[40px]"
+            >
+              <Tag className="w-3.5 h-3.5" />
+              <span>{editingTags ? '收起补标' : '快速补标'}</span>
+            </TactileButton>
+          )}
+
           <TactileButton
             variant={isInPrint ? 'primary' : 'surface'}
             size="sm"
@@ -121,26 +196,131 @@ export function MistakeCard({ mistake, onPreviewOriginal }: MistakeCardProps) {
             <span>{isInPrint ? '已在打印卷' : '加入打印卷'}</span>
           </TactileButton>
 
-          <TactileButton
-            variant={isMastered ? 'success' : 'warning'}
-            size="sm"
-            onClick={() => toggleMistakeStatus(mistake.id)}
-            className="min-h-[40px]"
-          >
-            {isMastered ? (
-              <>
-                <CheckCircle2 className="w-4 h-4" />
-                <span>已掌握（点此恢复）</span>
-              </>
-            ) : (
-              <>
+          {isMastered ? (
+            <TactileButton
+              variant="success"
+              size="sm"
+              onClick={() => toggleMistakeStatus(mistake.id)}
+              className="min-h-[40px]"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              <span>已核销 · 恢复复习</span>
+            </TactileButton>
+          ) : (
+            <>
+              <TactileButton
+                variant="success"
+                size="sm"
+                onClick={() => recordMistakeReviewResult(mistake.id, true)}
+                className="min-h-[40px]"
+              >
                 <CircleCheck className="w-4 h-4" />
-                <span>标记为已掌握</span>
-              </>
-            )}
-          </TactileButton>
+                <span>独立做对 ({reviewBadge.consecutiveCorrect}/2)</span>
+              </TactileButton>
+              <TactileButton
+                variant="surface"
+                size="sm"
+                onClick={() => recordMistakeReviewResult(mistake.id, false)}
+                className="min-h-[40px] text-danger border-danger/30 hover:bg-danger-light/50"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>答错重计</span>
+              </TactileButton>
+            </>
+          )}
         </div>
       </div>
+
+      {/* 待补标醒目提醒与单题快速补标表单 */}
+      {mistake.needsTagging && (
+        <div className="rounded-2xl bg-amber-50 border-2 border-amber-300 p-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-amber-950">
+            <span>
+              🏷️ 先归档待补标：{mistake.taggingReason || '建议核对原图后补全学科、年级与错因'}
+            </span>
+            {!editingTags && (
+              <button
+                type="button"
+                onClick={() => setEditingTags(true)}
+                className="text-xs font-black text-brand-dark hover:underline cursor-pointer"
+              >
+                立即补标 →
+              </button>
+            )}
+          </div>
+          {editingTags && (
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-1">
+              <select
+                value={tagGrade}
+                onChange={(e) => setTagGrade(e.target.value as Grade)}
+                aria-label="补标年级"
+                className="min-h-[38px] rounded-xl border border-amber-300 bg-white px-2.5 text-xs font-bold text-slate-800"
+              >
+                {ALL_GRADES.map((g) => (
+                  <option key={g.grade} value={g.grade}>
+                    {g.label}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={tagSubject}
+                onChange={(e) => setTagSubject(e.target.value as Subject)}
+                aria-label="补标学科"
+                className="min-h-[38px] rounded-xl border border-amber-300 bg-white px-2.5 text-xs font-bold text-slate-800"
+              >
+                {TAG_SUBJECT_OPTIONS.map((sub) => (
+                  <option key={sub} value={sub}>
+                    {sub}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={tagDimension}
+                onChange={(e) => setTagDimension(e.target.value as ErrorDimension)}
+                aria-label="补标错因维度"
+                className="min-h-[38px] rounded-xl border border-amber-300 bg-white px-2.5 text-xs font-bold text-slate-800"
+              >
+                {TAG_DIMENSION_OPTIONS.map((d) => (
+                  <option key={d} value={d}>
+                    {d}类
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                value={tagLabel}
+                onChange={(e) => setTagLabel(e.target.value)}
+                placeholder="短错因标签（如：漏看单位）"
+                className="min-h-[38px] rounded-xl border border-amber-300 bg-white px-2.5 text-xs font-bold text-slate-800"
+              />
+              <div className="sm:col-span-4 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingTags(false)}
+                  className="px-3 py-1.5 text-xs font-bold text-slate-500 hover:text-slate-700 cursor-pointer"
+                >
+                  取消
+                </button>
+                <TactileButton
+                  variant="success"
+                  size="sm"
+                  onClick={() => {
+                    updateMistakeTags(mistake.id, {
+                      grade: tagGrade,
+                      subject: tagSubject,
+                      errorDimension: tagDimension,
+                      errorTag: tagLabel.trim() || '已补标巩固',
+                    });
+                    setEditingTags(false);
+                  }}
+                >
+                  保存并完成补标
+                </TactileButton>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 题干与配图区 */}
       <div className="space-y-3">
