@@ -12,17 +12,23 @@ import {
   type FeishuEventPayload,
 } from './feishu.ts';
 import {
-  countUsers,
+  consumeRateLimit,
   createUserWithWorkspace,
   deleteUserInboxItems,
+  exportAllUsersBackup,
+  exportUserBackup,
   findUserById,
   findUserByUsername,
   getUserWorkspace,
   insertUserInboxItems,
   listUsersForAdmin,
+  MAX_WORKSPACE_MISTAKES,
   readUserInbox,
+  resetRateLimit,
   saveUserWorkspace,
   updateUserPasswordAndBumpVersion,
+  UsernameTakenError,
+  WorkspaceTooLargeError,
   type D1DatabaseLike,
   type KnowledgeOverrideEntry,
 } from './db.ts';
@@ -208,6 +214,36 @@ async function readRateLimit(env: Env, key: string): Promise<RateLimitState | nu
   } catch {
     return null;
   }
+}
+
+async function consumeAuthRateLimit(
+  env: Env,
+  key: string,
+  maxAttempts = LOGIN_MAX_ATTEMPTS,
+  windowMs = LOGIN_LOCKOUT_MS,
+): Promise<{ allowed: boolean; count: number; resetAt: number; remainingAttempts: number }> {
+  const now = Date.now();
+  if (env.DB) {
+    return consumeRateLimit(env.DB, key, maxAttempts, windowMs, now);
+  }
+  const existing = await readRateLimit(env, key);
+  const nextCount = existing && now < existing.resetAt ? existing.count + 1 : 1;
+  const resetAt = existing && now < existing.resetAt ? existing.resetAt : now + windowMs;
+  await env.INBOX_KV.put(key, JSON.stringify({ count: nextCount, resetAt }));
+  return {
+    allowed: nextCount <= maxAttempts,
+    count: nextCount,
+    resetAt,
+    remainingAttempts: Math.max(0, maxAttempts - nextCount),
+  };
+}
+
+async function clearAuthRateLimit(env: Env, key: string): Promise<void> {
+  if (env.DB) {
+    await resetRateLimit(env.DB, key);
+    return;
+  }
+  await env.INBOX_KV.put(key, JSON.stringify({ count: 0, resetAt: 0 }));
 }
 
 async function readInbox(env: Env): Promise<StoredInboxItem[]> {
@@ -454,12 +490,11 @@ export default {
 
       const ip = getClientIp(request);
       const rlKey = `rl_reg_${ip}`;
-      const now = Date.now();
-      const existingRl = await readRateLimit(env, rlKey);
-      if (existingRl && now < existingRl.resetAt && existingRl.count >= LOGIN_MAX_ATTEMPTS) {
-        const retryAfterSec = Math.ceil((existingRl.resetAt - now) / 1000);
+      const rl = await consumeAuthRateLimit(env, rlKey, LOGIN_MAX_ATTEMPTS, LOGIN_LOCKOUT_MS);
+      if (!rl.allowed) {
+        const retryAfterSec = Math.max(1, Math.ceil((rl.resetAt - Date.now()) / 1000));
         return resJson(
-          { error: `尝试次数过多，请 ${Math.ceil(retryAfterSec / 60)} 分钟后再试` },
+          { error: `尝试次数过多，请 ${Math.ceil(retryAfterSec / 60)} 分钟后再试`, retryAfterSec },
           429,
         );
       }
@@ -483,18 +518,16 @@ export default {
 
       const inviteCode = typeof body.inviteCode === 'string' ? body.inviteCode.trim() : '';
       if (!inviteCode || !timingSafeEqualStr(inviteCode, expectedInvite)) {
-        const nextCount = existingRl && now < existingRl.resetAt ? existingRl.count + 1 : 1;
-        const resetAt =
-          existingRl && now < existingRl.resetAt ? existingRl.resetAt : now + LOGIN_LOCKOUT_MS;
-        await env.INBOX_KV.put(rlKey, JSON.stringify({ count: nextCount, resetAt }));
         return resJson(
           {
             error: '邀请码不正确',
-            remainingAttempts: Math.max(0, LOGIN_MAX_ATTEMPTS - nextCount),
+            remainingAttempts: rl.remainingAttempts,
           },
           403,
         );
       }
+
+      await clearAuthRateLimit(env, rlKey);
 
       const rawUsername = typeof body.username === 'string' ? body.username.trim() : '';
       if (!USERNAME_RE.test(rawUsername)) {
@@ -505,8 +538,9 @@ export default {
       }
       const username = rawUsername.toLowerCase();
       const password = typeof body.password === 'string' ? body.password : '';
-      if (password.length < 6) {
-        return resJson({ error: '密码长度至少为 6 位' }, 400);
+      const strength = validatePasswordStrength(password, '密码');
+      if (!strength.ok) {
+        return resJson({ error: strength.error ?? '密码强度不足' }, 400);
       }
 
       const exists = await findUserByUsername(env.DB, username);
@@ -514,9 +548,7 @@ export default {
         return resJson({ error: '该账号已被注册，请直接登录或更换账号名' }, 409);
       }
 
-      const existingCount = await countUsers(env.DB);
-      const role: 'owner' | 'member' = existingCount === 0 ? 'owner' : 'member';
-      const feishuChatId = role === 'owner' ? env.FEISHU_CHAT_ID?.trim() || '*' : null;
+      const feishuChatIdCandidate = env.FEISHU_CHAT_ID?.trim() || '*';
 
       const userId = `u_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
       const name = (typeof body.name === 'string' ? body.name.trim() : '') || username;
@@ -544,19 +576,22 @@ export default {
         stars: 0,
       };
 
-      const created = await createUserWithWorkspace(env.DB, {
-        id: userId,
-        username,
-        passwordHash: hash,
-        passwordSalt: salt,
-        role,
-        displayName: name,
-        feishuChatId,
-        profile,
-      });
-
-      if (existingRl) {
-        await env.INBOX_KV.put(rlKey, JSON.stringify({ count: 0, resetAt: 0 }));
+      let created;
+      try {
+        created = await createUserWithWorkspace(env.DB, {
+          id: userId,
+          username,
+          passwordHash: hash,
+          passwordSalt: salt,
+          displayName: name,
+          feishuChatId: feishuChatIdCandidate,
+          profile,
+        });
+      } catch (err) {
+        if (err instanceof UsernameTakenError) {
+          return resJson({ error: err.message }, 409);
+        }
+        throw err;
       }
 
       const { token: sessionToken, expiresAt } = await signUserSessionToken(
@@ -590,10 +625,9 @@ export default {
     if (pathname === '/api/auth/login' && request.method === 'POST') {
       const ip = getClientIp(request);
       const rlKey = `rl_login_${ip}`;
-      const now = Date.now();
-      const existing = await readRateLimit(env, rlKey);
-      if (existing && now < existing.resetAt && existing.count >= LOGIN_MAX_ATTEMPTS) {
-        const retryAfterSec = Math.ceil((existing.resetAt - now) / 1000);
+      const rl = await consumeAuthRateLimit(env, rlKey, LOGIN_MAX_ATTEMPTS, LOGIN_LOCKOUT_MS);
+      if (!rl.allowed) {
+        const retryAfterSec = Math.max(1, Math.ceil((rl.resetAt - Date.now()) / 1000));
         return resJson(
           { error: `输错次数过多，请 ${Math.ceil(retryAfterSec / 60)} 分钟后再试`, retryAfterSec },
           429,
@@ -620,22 +654,16 @@ export default {
           : false;
 
         if (!userRow || !passOk) {
-          const nextCount = existing && now < existing.resetAt ? existing.count + 1 : 1;
-          const resetAt =
-            existing && now < existing.resetAt ? existing.resetAt : now + LOGIN_LOCKOUT_MS;
-          await env.INBOX_KV.put(rlKey, JSON.stringify({ count: nextCount, resetAt }));
           return resJson(
             {
               error: '账号或密码不正确',
-              remainingAttempts: Math.max(0, LOGIN_MAX_ATTEMPTS - nextCount),
+              remainingAttempts: rl.remainingAttempts,
             },
             401,
           );
         }
 
-        if (existing) {
-          await env.INBOX_KV.put(rlKey, JSON.stringify({ count: 0, resetAt: 0 }));
-        }
+        await clearAuthRateLimit(env, rlKey);
         const { token: sessionToken, expiresAt } = await signUserSessionToken(
           getSessionSecret(env),
           {
@@ -666,22 +694,16 @@ export default {
       const passcode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
 
       if (!passcode || !timingSafeEqualStr(passcode, env.APP_PASSCODE.trim())) {
-        const nextCount = existing && now < existing.resetAt ? existing.count + 1 : 1;
-        const resetAt =
-          existing && now < existing.resetAt ? existing.resetAt : now + LOGIN_LOCKOUT_MS;
-        await env.INBOX_KV.put(rlKey, JSON.stringify({ count: nextCount, resetAt }));
         return resJson(
           {
             error: '口令不正确',
-            remainingAttempts: Math.max(0, LOGIN_MAX_ATTEMPTS - nextCount),
+            remainingAttempts: rl.remainingAttempts,
           },
           401,
         );
       }
 
-      if (existing) {
-        await env.INBOX_KV.put(rlKey, JSON.stringify({ count: 0, resetAt: 0 }));
-      }
+      await clearAuthRateLimit(env, rlKey);
       const { token: sessionToken, expiresAt } = await signSessionToken(getSessionSecret(env));
       return resJson({ ok: true, sessionToken, expiresAt });
     }
@@ -731,21 +753,6 @@ export default {
         return resJson({ error: '服务端尚未绑定 D1 数据库' }, 500);
       }
 
-      const ip = getClientIp(request);
-      const rlKey = `rl_chgpwd_${auth.userId}_${ip}`;
-      const now = Date.now();
-      const existingRl = await readRateLimit(env, rlKey);
-      if (existingRl && now < existingRl.resetAt && existingRl.count >= LOGIN_MAX_ATTEMPTS) {
-        const retryAfterSec = Math.ceil((existingRl.resetAt - now) / 1000);
-        return resJson(
-          {
-            error: `验证失败次数过多，请 ${Math.ceil(retryAfterSec / 60)} 分钟后再试`,
-            retryAfterSec,
-          },
-          429,
-        );
-      }
-
       let body: {
         currentPassword?: string;
         newPassword?: string;
@@ -777,19 +784,29 @@ export default {
         return resJson({ error: '新密码不能与当前密码相同' }, 400);
       }
 
+      const ip = getClientIp(request);
+      const rlKey = `rl_chgpwd_${auth.userId}_${ip}`;
+      const rl = await consumeAuthRateLimit(env, rlKey, LOGIN_MAX_ATTEMPTS, LOGIN_LOCKOUT_MS);
+      if (!rl.allowed) {
+        const retryAfterSec = Math.max(1, Math.ceil((rl.resetAt - Date.now()) / 1000));
+        return resJson(
+          {
+            error: `验证失败次数过多，请 ${Math.ceil(retryAfterSec / 60)} 分钟后再试`,
+            retryAfterSec,
+          },
+          429,
+        );
+      }
+
       const userRow = await findUserById(env.DB, auth.userId);
       const curOk = userRow
         ? await verifyPassword(currentPassword, userRow.password_hash, userRow.password_salt)
         : false;
       if (!userRow || !curOk) {
-        const nextCount = existingRl && now < existingRl.resetAt ? existingRl.count + 1 : 1;
-        const resetAt =
-          existingRl && now < existingRl.resetAt ? existingRl.resetAt : now + LOGIN_LOCKOUT_MS;
-        await env.INBOX_KV.put(rlKey, JSON.stringify({ count: nextCount, resetAt }));
         return resJson(
           {
             error: '当前密码不正确',
-            remainingAttempts: Math.max(0, LOGIN_MAX_ATTEMPTS - nextCount),
+            remainingAttempts: rl.remainingAttempts,
           },
           401,
         );
@@ -800,9 +817,7 @@ export default {
       if (!updated) {
         return resJson({ error: '操作无法完成，请稍后重试' }, 400);
       }
-      if (existingRl) {
-        await env.INBOX_KV.put(rlKey, JSON.stringify({ count: 0, resetAt: 0 }));
-      }
+      await clearAuthRateLimit(env, rlKey);
 
       // 为当前请求重新签发新版本会话（其他所有旧设备会话因 token_version 不匹配立即失效）
       const { token: sessionToken, expiresAt } = await signUserSessionToken(
@@ -853,19 +868,10 @@ export default {
 
       const ip = getClientIp(request);
       const rlKey = `rl_admin_rst_${auth.userId}_${ip}`;
-      const now = Date.now();
-      const existingRl = await readRateLimit(env, rlKey);
-      if (existingRl && now < existingRl.resetAt && existingRl.count >= 15) {
+      const rl = await consumeAuthRateLimit(env, rlKey, 15, LOGIN_LOCKOUT_MS);
+      if (!rl.allowed) {
         return resJson({ error: '操作过于频繁，请稍后再试' }, 429);
       }
-      await env.INBOX_KV.put(
-        rlKey,
-        JSON.stringify({
-          count: existingRl && now < existingRl.resetAt ? existingRl.count + 1 : 1,
-          resetAt:
-            existingRl && now < existingRl.resetAt ? existingRl.resetAt : now + LOGIN_LOCKOUT_MS,
-        }),
-      );
 
       let body: {
         targetUserId?: string;
@@ -951,9 +957,20 @@ export default {
           knowledgeNodeOverrides?: Record<string, KnowledgeOverrideEntry>;
           selectedPrintMistakeIds?: string[];
         };
+        const mistakes = Array.isArray(body.mistakes) ? body.mistakes : [];
+        if (mistakes.length > MAX_WORKSPACE_MISTAKES) {
+          return resJson(
+            {
+              error: `错题数量（${mistakes.length} 条）超过单次云端保存安全上限（${MAX_WORKSPACE_MISTAKES} 条），已阻止保存以避免数据截断，请先导出备份并按学期归档`,
+              code: 'WORKSPACE_TOO_LARGE',
+              maxMistakes: MAX_WORKSPACE_MISTAKES,
+            },
+            413,
+          );
+        }
         const saved = await saveUserWorkspace(env.DB, auth.userId, {
           profile: body.profile ?? {},
-          mistakes: Array.isArray(body.mistakes) ? body.mistakes : [],
+          mistakes,
           reflections: Array.isArray(body.reflections) ? body.reflections : [],
           quizRecords: Array.isArray(body.quizRecords) ? body.quizRecords : [],
           knowledgeNodeOverrides:
@@ -965,9 +982,70 @@ export default {
             : [],
         });
         return resJson({ ok: true, ...saved });
-      } catch {
+      } catch (err) {
+        if (err instanceof WorkspaceTooLargeError) {
+          return resJson(
+            {
+              error: err.message,
+              code: 'WORKSPACE_TOO_LARGE',
+              maxMistakes: MAX_WORKSPACE_MISTAKES,
+            },
+            413,
+          );
+        }
         return resJson({ error: 'Invalid workspace payload' }, 400);
       }
+    }
+
+    // 1.26 一键导出当前用户全部数据备份（GET /api/backup/export，不含任何敏感字段）
+    if (pathname === '/api/backup/export' && request.method === 'GET') {
+      const auth = await verifyApiAuth(request, env);
+      if (!auth.ok || !auth.userId) {
+        return resJson({ error: 'Unauthorized' }, 401);
+      }
+      if (!env.DB) {
+        return resJson({ error: '服务端尚未绑定 D1 数据库' }, 500);
+      }
+      const backup = await exportUserBackup(env.DB, auth.userId);
+      if (!backup) {
+        return resJson({ error: 'User not found' }, 404);
+      }
+      const safeName = backup.user.username.replace(/[^a-zA-Z0-9_-]/g, '');
+      const filename = `shiguang-backup-${safeName || 'user'}-${getTodayDateString()}.json`;
+      return new Response(JSON.stringify(backup, null, 2), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Disposition': `attachment; filename="${filename}"`,
+          'Cache-Control': 'no-store',
+          ...getCorsHeaders(request),
+        },
+      });
+    }
+
+    // 1.27 主账号一键导出全部用户备份（GET /api/admin/backup/export，仅 owner，不含任何敏感字段）
+    if (pathname === '/api/admin/backup/export' && request.method === 'GET') {
+      const auth = await verifyApiAuth(request, env);
+      if (!auth.ok || !auth.userId) {
+        return resJson({ error: 'Unauthorized' }, 401);
+      }
+      if (auth.role !== 'owner') {
+        return resJson({ error: '无权执行该操作' }, 403);
+      }
+      if (!env.DB) {
+        return resJson({ error: '服务端尚未绑定 D1 数据库' }, 500);
+      }
+      const backup = await exportAllUsersBackup(env.DB);
+      const filename = `shiguang-all-users-backup-${getTodayDateString()}.json`;
+      return new Response(JSON.stringify(backup, null, 2), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Content-Disposition': `attachment; filename="${filename}"`,
+          'Cache-Control': 'no-store',
+          ...getCorsHeaders(request),
+        },
+      });
     }
 
     // 1.3 受保护的 Gemini 多模态代理接口（POST /api/gemini，密钥仅存 Worker Secrets + 单用户 & 全局双重限流）
@@ -1072,11 +1150,11 @@ export default {
     if (pathname === '/feishu/webhook' && request.method === 'POST') {
       try {
         const payload = (await request.json()) as FeishuEventPayload;
-        const incomingToken = payload.token ?? payload.header?.token ?? '';
+        const incomingToken = String(payload.token ?? payload.header?.token ?? '').trim();
+        const expectedToken = env.FEISHU_VERIFICATION_TOKEN?.trim() ?? '';
         if (
-          env.FEISHU_VERIFICATION_TOKEN &&
-          incomingToken &&
-          incomingToken !== env.FEISHU_VERIFICATION_TOKEN
+          expectedToken &&
+          (!incomingToken || !timingSafeEqualStr(incomingToken, expectedToken))
         ) {
           return resJson({ error: 'Invalid verification token' }, 403);
         }

@@ -9,7 +9,11 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
-import { loginAccount, registerAccount } from '../../services/authCloudApi';
+import {
+  checkPasswordStrength,
+  loginAccount,
+  registerAccount,
+} from '../../services/authCloudApi';
 import { ALL_GRADES, type Gender, type Grade } from '../../types/schema';
 import { XiaoSiFox } from '../mascot/XiaoSiFox';
 import { TactileButton } from '../ui/TactileButton';
@@ -60,8 +64,9 @@ export function AuthGateView({ compact = false }: AuthGateViewProps) {
           setSubmitting(false);
           return;
         }
-        if (password.length < 6) {
-          setErrorMsg('密码长度至少 6 位');
+        const strength = checkPasswordStrength(password, '密码');
+        if (!strength.ok) {
+          setErrorMsg(strength.error ?? '密码强度不足');
           setSubmitting(false);
           return;
         }
@@ -188,10 +193,35 @@ export function AuthGateView({ compact = false }: AuthGateViewProps) {
                 autoComplete={tab === 'login' ? 'current-password' : 'new-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder={tab === 'login' ? '请输入登录密码' : '至少 6 位密码'}
+                placeholder={
+                  tab === 'login'
+                    ? '请输入登录密码'
+                    : '至少 8 位，含字母/数字/符号至少 2 种'
+                }
                 className="w-full min-h-[44px] rounded-2xl border-2 border-card-border bg-canvas px-3.5 text-sm font-bold text-slate-800 focus:outline-none focus:border-brand"
                 required
               />
+              {tab === 'register' && (() => {
+                const pwdStrength = checkPasswordStrength(password, '密码');
+                return (
+                  <div className="flex flex-wrap gap-2 mt-1.5 text-[11px] font-bold">
+                    <span
+                      className={
+                        pwdStrength.hasLength ? 'text-mastered-dark' : 'text-slate-400'
+                      }
+                    >
+                      {pwdStrength.hasLength ? '✓' : '○'} 至少 8 位
+                    </span>
+                    <span
+                      className={
+                        pwdStrength.hasClasses ? 'text-mastered-dark' : 'text-slate-400'
+                      }
+                    >
+                      {pwdStrength.hasClasses ? '✓' : '○'} 至少 2 种字符类型
+                    </span>
+                  </div>
+                );
+              })()}
             </div>
 
             {tab === 'register' && (

@@ -266,7 +266,7 @@ test('Worker /api/inbox handles PDF and audio multipart uploads and /feishu/webh
   const chalJson = await res.json();
   assert.equal(chalJson.challenge, 'chal_abc_999');
 
-  // 4. Feishu invalid token rejected
+  // 4. Feishu invalid token & missing token rejected with 403
   res = await worker.fetch(
     new Request('https://example.com/feishu/webhook', {
       method: 'POST',
@@ -275,6 +275,34 @@ test('Worker /api/inbox handles PDF and audio multipart uploads and /feishu/webh
         type: 'url_verification',
         token: 'wrong_token',
         challenge: 'chal_bad',
+      }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 403);
+
+  res = await worker.fetch(
+    new Request('https://example.com/feishu/webhook', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'url_verification',
+        challenge: 'chal_missing_token',
+      }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 403);
+
+  res = await worker.fetch(
+    new Request('https://example.com/feishu/webhook', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        header: { event_type: 'im.message.receive_v1', token: '   ' },
+        event: { message: { message_id: 'om_bad', message_type: 'text', content: '{"text":"x"}' } },
       }),
     }),
     env,
@@ -757,17 +785,31 @@ test('Worker enforces CORS allowlist, blocks query ?token=, supports passcode lo
   }
 });
 
-function createMockD1() {
+function createMockD1(options = {}) {
   const users = new Map();
   const workspaces = new Map();
   const mistakes = new Map(); // key: `${user_id}::${id}`
   const inbox = new Map(); // key: `${user_id}::${id}`
+  const rateLimits = new Map(); // key: string -> { count, reset_at }
+  let simulateOwnerRaceLeft = options.simulateOwnerRaceCount ?? 0;
 
   function makeStmt(sql, params = []) {
     const s = sql.replace(/\s+/g, ' ').trim();
     return {
       bind: (...args) => makeStmt(sql, args),
       first: async () => {
+        if (s.startsWith('INSERT INTO rate_limits')) {
+          const [key, nextReset, nowCheck1, nowCheck2, nextResetUpdate] = params;
+          const cur = rateLimits.get(key);
+          if (!cur || cur.reset_at <= nowCheck1 || cur.reset_at <= nowCheck2) {
+            const next = { count: 1, reset_at: cur ? nextResetUpdate : nextReset };
+            rateLimits.set(key, next);
+            return { ...next };
+          }
+          const next = { count: cur.count + 1, reset_at: cur.reset_at };
+          rateLimits.set(key, next);
+          return { ...next };
+        }
         if (s.startsWith('SELECT COUNT(*) AS cnt FROM users')) {
           return { cnt: users.size };
         }
@@ -780,6 +822,21 @@ function createMockD1() {
         if (s.startsWith('SELECT id, username, password_hash') && s.includes('WHERE id = ?')) {
           const u = users.get(params[0]);
           return u ? { ...u } : null;
+        }
+        if (
+          s.startsWith('SELECT id, username, role, display_name, created_at, updated_at FROM users WHERE id = ?')
+        ) {
+          const u = users.get(params[0]);
+          return u
+            ? {
+                id: u.id,
+                username: u.username,
+                role: u.role,
+                display_name: u.display_name,
+                created_at: u.created_at,
+                updated_at: u.updated_at,
+              }
+            : null;
         }
         if (s.startsWith('SELECT version FROM user_workspaces WHERE user_id = ?')) {
           const ws = workspaces.get(params[0]);
@@ -799,6 +856,12 @@ function createMockD1() {
         return null;
       },
       all: async () => {
+        if (s.startsWith('SELECT id FROM user_mistakes WHERE user_id = ?')) {
+          const list = Array.from(mistakes.values())
+            .filter((m) => m.user_id === params[0])
+            .map((m) => ({ id: m.id }));
+          return { results: list };
+        }
         if (s.startsWith('SELECT data_json FROM user_mistakes WHERE user_id = ?')) {
           const list = Array.from(mistakes.values())
             .filter((m) => m.user_id === params[0])
@@ -835,20 +898,58 @@ function createMockD1() {
         return { results: [] };
       },
       run: async () => {
-        if (s.startsWith('INSERT INTO users')) {
+        if (s.startsWith('DELETE FROM rate_limits WHERE key = ?')) {
+          rateLimits.delete(params[0]);
+        } else if (s.startsWith('INSERT INTO users') && s.includes('SELECT ?, ?, ?, ?')) {
+          if (simulateOwnerRaceLeft > 0) {
+            simulateOwnerRaceLeft -= 1;
+            throw new Error('UNIQUE constraint failed: idx_users_single_owner (users.role)');
+          }
+          for (const u of users.values()) {
+            if (u.username === params[1]) {
+              throw new Error('UNIQUE constraint failed: users.username');
+            }
+          }
+          const hasOwner = Array.from(users.values()).some((u) => u.role === 'owner');
+          const role = hasOwner ? 'member' : 'owner';
           users.set(params[0], {
             id: params[0],
             username: params[1],
             password_hash: params[2],
             password_salt: params[3],
-            role: params[4],
-            display_name: params[5],
-            feishu_chat_id: params[6],
+            role,
+            display_name: params[4],
+            feishu_chat_id: hasOwner ? null : params[5],
             wechat_openid: null,
             wechat_unionid: null,
             token_version: 0,
-            created_at: params[7],
-            updated_at: params[8],
+            created_at: params[6],
+            updated_at: params[7],
+          });
+        } else if (s.startsWith('INSERT INTO users')) {
+          for (const u of users.values()) {
+            if (u.username === params[1]) {
+              throw new Error('UNIQUE constraint failed: users.username');
+            }
+          }
+          const isExplicitMember = s.includes("'member'");
+          const role = isExplicitMember ? 'member' : params[4];
+          if (role === 'owner' && Array.from(users.values()).some((u) => u.role === 'owner')) {
+            throw new Error('UNIQUE constraint failed: idx_users_single_owner (users.role)');
+          }
+          users.set(params[0], {
+            id: params[0],
+            username: params[1],
+            password_hash: params[2],
+            password_salt: params[3],
+            role,
+            display_name: isExplicitMember ? params[4] : params[5],
+            feishu_chat_id: isExplicitMember ? null : params[6],
+            wechat_openid: null,
+            wechat_unionid: null,
+            token_version: 0,
+            created_at: isExplicitMember ? params[5] : params[7],
+            updated_at: isExplicitMember ? params[6] : params[8],
           });
         } else if (s.startsWith('UPDATE users SET password_hash = ?')) {
           const u = users.get(params[4]);
@@ -880,6 +981,8 @@ function createMockD1() {
             version: 1,
             updated_at: params[2],
           });
+        } else if (s.startsWith('DELETE FROM user_mistakes WHERE user_id = ? AND id = ?')) {
+          mistakes.delete(`${params[0]}::${params[1]}`);
         } else if (s.startsWith('DELETE FROM user_mistakes WHERE user_id = ?')) {
           for (const [k, v] of mistakes.entries()) {
             if (v.user_id === params[0]) mistakes.delete(k);
@@ -970,7 +1073,7 @@ test('Worker multi-user D1 auth, workspace isolation, Feishu owner-only pull, an
       headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '9.9.9.1' },
       body: JSON.stringify({
         username: 'xixi',
-        password: 'password123',
+        password: 'StudyPass123',
         inviteCode: 'WRONG',
       }),
     }),
@@ -986,7 +1089,7 @@ test('Worker multi-user D1 auth, workspace isolation, Feishu owner-only pull, an
       headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '9.9.9.2' },
       body: JSON.stringify({
         username: 'xixi',
-        password: 'password123',
+        password: 'StudyPass123',
         inviteCode: 'SG-INVITE-99',
         name: '希希',
         currentGrade: '六年级',
@@ -1007,7 +1110,7 @@ test('Worker multi-user D1 auth, workspace isolation, Feishu owner-only pull, an
       headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '9.9.9.2' },
       body: JSON.stringify({
         username: 'XiXi',
-        password: 'password123',
+        password: 'StudyPass123',
         inviteCode: 'SG-INVITE-99',
       }),
     }),
@@ -1023,7 +1126,7 @@ test('Worker multi-user D1 auth, workspace isolation, Feishu owner-only pull, an
       headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '9.9.9.3' },
       body: JSON.stringify({
         username: 'dudu',
-        password: 'password456',
+        password: 'StudyPass456',
         inviteCode: 'SG-INVITE-99',
         name: '嘟嘟',
         currentGrade: '四年级',
@@ -1052,7 +1155,7 @@ test('Worker multi-user D1 auth, workspace isolation, Feishu owner-only pull, an
     new Request('https://example.com/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '9.9.9.4' },
-      body: JSON.stringify({ username: 'xixi', password: 'password123' }),
+      body: JSON.stringify({ username: 'xixi', password: 'StudyPass123' }),
     }),
     env,
     ctx,
@@ -1556,4 +1659,301 @@ test('Worker password security: change-password, weak checks, lockout, token_ver
     ctx,
   );
   assert.equal(res.status, 200);
+});
+
+test('Worker security hardening: >500 mistakes batched without truncation, unified register password policy, atomic owner race, atomic concurrent rate limit, and clean backup export', async () => {
+  const kvStore = new Map();
+  const mockDb = createMockD1({ simulateOwnerRaceCount: 1 });
+  const env = {
+    INBOX_KV: {
+      get: async (k) => kvStore.get(k) ?? null,
+      put: async (k, v) => {
+        kvStore.set(k, v);
+      },
+    },
+    DB: mockDb,
+    INVITE_CODE: 'SG-HARDEN-INVITE-999',
+    SESSION_SECRET: 'harden_test_hmac_secret',
+    FEISHU_VERIFICATION_TOKEN: 'fs_tok_strict',
+  };
+  const ctx = { waitUntil: () => {} };
+
+  // 1. Register enforces unified password strength (rejects weak passwords)
+  for (const weakPwd of ['123456', 'abcdefgh', 'password123', '11111111']) {
+    const weakRes = await worker.fetch(
+      new Request('https://example.com/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '20.0.0.1' },
+        body: JSON.stringify({
+          username: 'weakuser',
+          password: weakPwd,
+          inviteCode: 'SG-HARDEN-INVITE-999',
+        }),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(weakRes.status, 400);
+  }
+
+  // 2. Concurrent registration produces EXACTLY 1 owner and 1 member (including simulated unique constraint race)
+  const [raceRes1, raceRes2] = await Promise.all([
+    worker.fetch(
+      new Request('https://example.com/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '20.0.0.2' },
+        body: JSON.stringify({
+          username: 'race_a',
+          password: 'RaceStrong123!',
+          inviteCode: 'SG-HARDEN-INVITE-999',
+          name: '竞赛甲',
+          currentGrade: '六年级',
+        }),
+      }),
+      env,
+      ctx,
+    ),
+    worker.fetch(
+      new Request('https://example.com/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '20.0.0.3' },
+        body: JSON.stringify({
+          username: 'race_b',
+          password: 'RaceStrong456!',
+          inviteCode: 'SG-HARDEN-INVITE-999',
+          name: '竞赛乙',
+          currentGrade: '初一',
+        }),
+      }),
+      env,
+      ctx,
+    ),
+  ]);
+  assert.equal(raceRes1.status, 201);
+  assert.equal(raceRes2.status, 201);
+  const raceA = await raceRes1.json();
+  const raceB = await raceRes2.json();
+  const roles = [raceA.user.role, raceB.user.role].sort();
+  assert.deepEqual(roles, ['member', 'owner']);
+  const owner = raceA.user.role === 'owner' ? raceA : raceB;
+  const member = raceA.user.role === 'member' ? raceA : raceB;
+
+  // 3. Atomic concurrent rate limit prevents bypass (10 parallel wrong logins -> 5x 401, 5x 429)
+  const burstResults = await Promise.all(
+    Array.from({ length: 10 }, () =>
+      worker.fetch(
+        new Request('https://example.com/api/auth/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '20.0.0.99' },
+          body: JSON.stringify({ username: member.user.username, password: 'WrongPassword1!' }),
+        }),
+        env,
+        ctx,
+      ),
+    ),
+  );
+  const statuses = burstResults.map((r) => r.status);
+  assert.equal(statuses.filter((s) => s === 401).length, 5);
+  assert.equal(statuses.filter((s) => s === 429).length, 5);
+
+  // Concurrent wrong change-password attempts also hit atomic lockout
+  const chgBurst = await Promise.all(
+    Array.from({ length: 8 }, () =>
+      worker.fetch(
+        new Request('https://example.com/api/auth/change-password', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'CF-Connecting-IP': '20.0.0.88',
+            Authorization: `Bearer ${member.sessionToken}`,
+          },
+          body: JSON.stringify({
+            currentPassword: 'WrongCurrent1!',
+            newPassword: 'UpdatedStrong88!',
+            confirmPassword: 'UpdatedStrong88!',
+          }),
+        }),
+        env,
+        ctx,
+      ),
+    ),
+  );
+  assert.equal(chgBurst.filter((r) => r.status === 401).length, 5);
+  assert.equal(chgBurst.filter((r) => r.status === 429).length, 3);
+
+  // 4. Workspace save with 550 mistakes persists ALL 550 (zero silent truncation) and removes stale deletions cleanly
+  const manyMistakes = Array.from({ length: 550 }, (_, i) => ({
+    id: `m_bulk_${i}`,
+    grade: i < 300 ? '六年级' : '初一',
+    subject: '数学',
+    status: i % 2 === 0 ? 'mastered' : 'pending',
+    questionText: `第 ${i + 1} 题`,
+    createdAt: '2026-12-23',
+  }));
+  let res = await worker.fetch(
+    new Request('https://example.com/api/workspace', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${owner.sessionToken}`,
+      },
+      body: JSON.stringify({
+        profile: { name: '竞赛甲', currentGrade: '六年级' },
+        mistakes: manyMistakes,
+        reflections: [{ id: 'r_bulk_1', content: '期末总结杂说' }],
+        quizRecords: [{ id: 'q_bulk_1', score: 90 }],
+        knowledgeNodeOverrides: { gs_5_app_01: { status: 'mastered' } },
+        selectedPrintMistakeIds: ['m_bulk_0'],
+      }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 200);
+
+  res = await worker.fetch(
+    new Request('https://example.com/api/workspace', {
+      headers: { Authorization: `Bearer ${owner.sessionToken}` },
+    }),
+    env,
+    ctx,
+  );
+  const loadedWs = await res.json();
+  assert.equal(loadedWs.workspace.mistakes.length, 550);
+
+  // Over hard limit (2001) returns explicit 413 instead of truncating
+  const tooMany = Array.from({ length: 2001 }, (_, i) => ({ id: `m_over_${i}` }));
+  res = await worker.fetch(
+    new Request('https://example.com/api/workspace', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${owner.sessionToken}`,
+      },
+      body: JSON.stringify({ profile: { name: '竞赛甲' }, mistakes: tooMany }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 413);
+  const overErr = await res.json();
+  assert.equal(overErr.code, 'WORKSPACE_TOO_LARGE');
+
+  // Verify deleting 1 mistake reduces count to 549 cleanly
+  res = await worker.fetch(
+    new Request('https://example.com/api/workspace', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${owner.sessionToken}`,
+      },
+      body: JSON.stringify({
+        profile: { name: '竞赛甲', currentGrade: '六年级' },
+        mistakes: manyMistakes.slice(1),
+        reflections: [{ id: 'r_bulk_1', content: '期末总结杂说' }],
+        quizRecords: [{ id: 'q_bulk_1', score: 90 }],
+        knowledgeNodeOverrides: { gs_5_app_01: { status: 'mastered' } },
+        selectedPrintMistakeIds: ['m_bulk_1'],
+      }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 200);
+  res = await worker.fetch(
+    new Request('https://example.com/api/workspace', {
+      headers: { Authorization: `Bearer ${owner.sessionToken}` },
+    }),
+    env,
+    ctx,
+  );
+  assert.equal((await res.json()).workspace.mistakes.length, 549);
+
+  // 5. Add inbox item for member & verify backup export endpoints + zero sensitive field leaks
+  res = await worker.fetch(
+    new Request('https://example.com/api/inbox', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${member.sessionToken}`,
+      },
+      body: JSON.stringify({ id: 'bak_inbox_1', content: '成员收集箱待整理笔记' }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 200);
+
+  // Member self export
+  res = await worker.fetch(
+    new Request('https://example.com/api/backup/export', {
+      headers: { Authorization: `Bearer ${member.sessionToken}` },
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('Content-Disposition')?.includes('attachment'), true);
+  const memberBakText = await res.text();
+  for (const forbidden of [
+    'password_hash',
+    'password_salt',
+    'inviteCode',
+    'sessionToken',
+    'wechat_openid',
+    'wechat_unionid',
+    'feishu_chat_id',
+    'SG-HARDEN-INVITE-999',
+    'RaceStrong456!',
+    'RaceStrong123!',
+  ]) {
+    assert.equal(memberBakText.includes(forbidden), false, `Leak detected: ${forbidden}`);
+  }
+  const memberBak = JSON.parse(memberBakText);
+  assert.equal(memberBak.scope, 'self');
+  assert.equal(memberBak.user.username, member.user.username);
+  assert.equal(memberBak.archiveGuide.archiveByTerm.length > 0, true);
+  assert.equal(memberBak.inboxItems.length, 1);
+  assert.equal(memberBak.workspace.mistakes.length, 0);
+
+  // Member calling admin export -> 403
+  res = await worker.fetch(
+    new Request('https://example.com/api/admin/backup/export', {
+      headers: { Authorization: `Bearer ${member.sessionToken}` },
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 403);
+
+  // Owner calling admin export -> 200 with all users and zero sensitive fields
+  res = await worker.fetch(
+    new Request('https://example.com/api/admin/backup/export', {
+      headers: { Authorization: `Bearer ${owner.sessionToken}` },
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 200);
+  const allBakText = await res.text();
+  for (const forbidden of [
+    'password_hash',
+    'password_salt',
+    'inviteCode',
+    'sessionToken',
+    'wechat_openid',
+    'wechat_unionid',
+    'feishu_chat_id',
+    'SG-HARDEN-INVITE-999',
+    'RaceStrong456!',
+    'RaceStrong123!',
+  ]) {
+    assert.equal(allBakText.includes(forbidden), false, `Leak detected in admin export: ${forbidden}`);
+  }
+  const allBak = JSON.parse(allBakText);
+  assert.equal(allBak.scope, 'all_users');
+  assert.equal(allBak.userCount, 2);
+  assert.equal(allBak.summary.totalMistakes, 549);
+  assert.equal(allBak.summary.totalInboxItems, 1);
+  assert.equal(allBak.users.length, 2);
 });

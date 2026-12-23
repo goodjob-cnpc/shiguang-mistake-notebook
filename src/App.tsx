@@ -54,6 +54,7 @@ export function App() {
   const hashHandledRef = useRef(false);
   const syncTimerRef = useRef<number | null>(null);
   const lastSavedSnapshotRef = useRef<string>('');
+  const lastSaveErrorRef = useRef<string>('');
 
   const isCaptureMode =
     typeof window !== 'undefined' &&
@@ -167,6 +168,9 @@ export function App() {
         }
         useAppStore.getState().setCloudSyncStatus('error');
         useAppStore.getState().setCloudWorkspaceLoaded(true);
+        useAppStore
+          .getState()
+          .pushToast(`云端工作区加载失败：${msg || '请稍后重试'}`, 'warning');
       }
     };
 
@@ -203,17 +207,24 @@ export function App() {
         void saveCloudWorkspace(currentToken, payload)
           .then((res) => {
             lastSavedSnapshotRef.current = serialized;
+            lastSaveErrorRef.current = '';
             useAppStore.getState().setCloudWorkspaceVersion(res.version);
             useAppStore.getState().setCloudSyncStatus('synced');
           })
           .catch((err) => {
-            const msg = err instanceof Error ? err.message : '';
+            const msg = err instanceof Error ? err.message : '网络异常，请稍后重试';
             if (msg.includes('401')) {
               useAppStore.getState().logoutAccount(true);
               useAppStore.getState().pushToast('登录已过期，请重新登录', 'warning');
               return;
             }
             useAppStore.getState().setCloudSyncStatus('error');
+            if (lastSaveErrorRef.current !== msg) {
+              lastSaveErrorRef.current = msg;
+              useAppStore
+                .getState()
+                .pushToast(`云端保存失败：${msg}`, 'warning');
+            }
           });
       }, 1200);
     });

@@ -196,21 +196,24 @@ const WEAK_COMMON_PASSWORDS = new Set([
   'shiguang123',
 ]);
 
-export function validatePasswordStrength(password: string): {
+export function validatePasswordStrength(
+  password: string,
+  label = '新密码',
+): {
   ok: boolean;
   error?: string;
 } {
   if (typeof password !== 'string' || password.length < 8) {
-    return { ok: false, error: '新密码长度至少需要 8 位' };
+    return { ok: false, error: `${label}长度至少需要 8 位` };
   }
   if (password.length > 72) {
-    return { ok: false, error: '新密码长度不能超过 72 位' };
+    return { ok: false, error: `${label}长度不能超过 72 位` };
   }
   if (/^(.)\1+$/.test(password)) {
-    return { ok: false, error: '新密码不能全部是同一个字符' };
+    return { ok: false, error: `${label}不能全部是同一个字符` };
   }
   if (WEAK_COMMON_PASSWORDS.has(password.toLowerCase())) {
-    return { ok: false, error: '新密码过于常见，请换一个更复杂的组合' };
+    return { ok: false, error: `${label}过于常见，请换一个更复杂的组合` };
   }
   let classes = 0;
   if (/[a-z]/.test(password)) classes += 1;
@@ -220,7 +223,7 @@ export function validatePasswordStrength(password: string): {
   if (classes < 2) {
     return {
       ok: false,
-      error: '新密码需至少包含大写字母、小写字母、数字、符号中的 2 种',
+      error: `${label}需至少包含大写字母、小写字母、数字、符号中的 2 种`,
     };
   }
   return { ok: true };

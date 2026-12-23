@@ -175,7 +175,10 @@ const WEAK_COMMON_PASSWORDS = new Set([
   'shiguang123',
 ]);
 
-export function checkPasswordStrength(password: string): {
+export function checkPasswordStrength(
+  password: string,
+  label = '新密码',
+): {
   ok: boolean;
   hasLength: boolean;
   hasClasses: boolean;
@@ -190,23 +193,23 @@ export function checkPasswordStrength(password: string): {
   const hasClasses = classes >= 2;
 
   if (password.length < 8) {
-    return { ok: false, hasLength: false, hasClasses, error: '新密码长度至少需要 8 位' };
+    return { ok: false, hasLength: false, hasClasses, error: `${label}长度至少需要 8 位` };
   }
   if (password.length > 72) {
-    return { ok: false, hasLength: false, hasClasses, error: '新密码长度不能超过 72 位' };
+    return { ok: false, hasLength: false, hasClasses, error: `${label}长度不能超过 72 位` };
   }
   if (/^(.)\1+$/.test(password)) {
-    return { ok: false, hasLength, hasClasses, error: '新密码不能全部是同一个字符' };
+    return { ok: false, hasLength, hasClasses, error: `${label}不能全部是同一个字符` };
   }
   if (WEAK_COMMON_PASSWORDS.has(password.toLowerCase())) {
-    return { ok: false, hasLength, hasClasses, error: '新密码过于常见，请换一个更复杂的组合' };
+    return { ok: false, hasLength, hasClasses, error: `${label}过于常见，请换一个更复杂的组合` };
   }
   if (!hasClasses) {
     return {
       ok: false,
       hasLength,
       hasClasses: false,
-      error: '新密码需至少包含大写字母、小写字母、数字、符号中的 2 种',
+      error: `${label}需至少包含大写字母、小写字母、数字、符号中的 2 种`,
     };
   }
   return { ok: true, hasLength, hasClasses };
@@ -289,8 +292,93 @@ export async function saveCloudWorkspace(
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    throw new Error(res.status === 401 ? '401 登录已过期，请重新登录' : `HTTP ${res.status}`);
+    if (res.status === 401) {
+      throw new Error('401 登录已过期，请重新登录');
+    }
+    throw new Error(await parseErrorMessage(res, '云端保存失败'));
   }
   const data = (await res.json()) as { version: number; updatedAt: number };
   return { version: data.version, updatedAt: data.updatedAt };
+}
+
+export interface BackupArchiveSummary {
+  mistakesCount: number;
+  masteredMistakesCount: number;
+  reflectionsCount: number;
+  quizRecordsCount: number;
+  knowledgeOverridesCount: number;
+  inboxItemsCount: number;
+  byGrade: Record<string, number>;
+}
+
+export interface BackupDownloadResult {
+  filename: string;
+  rawJson: string;
+  scope: 'self' | 'all_users';
+  summaryText: string;
+}
+
+function getBackupDateStamp(): string {
+  const now = new Date(Date.now() + 8 * 3600 * 1000);
+  return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-${String(now.getUTCDate()).padStart(2, '0')}`;
+}
+
+export async function exportMyBackup(
+  token: string,
+  username: string,
+): Promise<BackupDownloadResult> {
+  const res = await fetch(`${getApiOrigin()}/api/backup/export`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    if (res.status === 401) {
+      throw new Error('401 登录已过期，请重新登录');
+    }
+    throw new Error(await parseErrorMessage(res, '导出备份失败'));
+  }
+  const rawJson = await res.text();
+  const parsed = JSON.parse(rawJson) as { termArchiveSummary?: BackupArchiveSummary };
+  const s = parsed.termArchiveSummary;
+  const safeUser = username.replace(/[^a-zA-Z0-9_-]/g, '') || 'user';
+  return {
+    filename: `shiguang-backup-${safeUser}-${getBackupDateStamp()}.json`,
+    rawJson,
+    scope: 'self',
+    summaryText: s
+      ? `已导出：错题 ${s.mistakesCount} 道、杂说 ${s.reflectionsCount} 条、闯关记录 ${s.quizRecordsCount} 条、收集箱 ${s.inboxItemsCount} 项`
+      : '个人全部数据备份已导出',
+  };
+}
+
+export async function exportAllUsersBackup(token: string): Promise<BackupDownloadResult> {
+  const res = await fetch(`${getApiOrigin()}/api/admin/backup/export`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    if (res.status === 401) {
+      throw new Error('401 登录已过期，请重新登录');
+    }
+    throw new Error(await parseErrorMessage(res, '导出全量备份失败'));
+  }
+  const rawJson = await res.text();
+  const parsed = JSON.parse(rawJson) as {
+    summary?: {
+      totalUsers: number;
+      totalMistakes: number;
+      totalReflections: number;
+      totalQuizRecords: number;
+      totalInboxItems: number;
+    };
+  };
+  const s = parsed.summary;
+  return {
+    filename: `shiguang-all-users-backup-${getBackupDateStamp()}.json`,
+    rawJson,
+    scope: 'all_users',
+    summaryText: s
+      ? `已导出 ${s.totalUsers} 个账号：错题 ${s.totalMistakes} 道、杂说 ${s.totalReflections} 条、闯关记录 ${s.totalQuizRecords} 条、收集箱 ${s.totalInboxItems} 项`
+      : '全部用户数据备份已导出',
+  };
 }

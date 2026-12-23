@@ -7,11 +7,15 @@ import {
   CheckCircle2,
   AlertCircle,
   Loader2,
+  Download,
+  Archive,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import {
   changeAccountPassword,
   checkPasswordStrength,
+  exportAllUsersBackup,
+  exportMyBackup,
   fetchAdminUsers,
   resetMemberPassword,
   type AdminUserSummary,
@@ -29,7 +33,9 @@ export function AccountSecurityModal() {
 
   const isOwner = authUser?.role === 'owner';
 
-  const [tab, setTab] = useState<'self' | 'members'>('self');
+  const [tab, setTab] = useState<'self' | 'members' | 'backup'>('self');
+  const [exportingSelf, setExportingSelf] = useState(false);
+  const [exportingAll, setExportingAll] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -183,6 +189,62 @@ export function AccountSecurityModal() {
     }
   };
 
+  const triggerJsonDownload = (filename: string, rawJson: string) => {
+    const blob = new Blob([rawJson], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleExportSelf = async () => {
+    if (!authToken || !authUser) return;
+    setFeedback(null);
+    setExportingSelf(true);
+    try {
+      const result = await exportMyBackup(authToken, authUser.username);
+      triggerJsonDownload(result.filename, result.rawJson);
+      setFeedback({ type: 'success', text: `${result.summaryText}（文件：${result.filename}）` });
+      pushToast('我的全部数据备份已开始下载', 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '导出失败，请稍后重试';
+      if (msg.includes('401')) {
+        logoutAccount(true);
+        pushToast('登录状态已失效，请重新登录', 'warning');
+        return;
+      }
+      setFeedback({ type: 'error', text: msg });
+    } finally {
+      setExportingSelf(false);
+    }
+  };
+
+  const handleExportAll = async () => {
+    if (!authToken || !isOwner) return;
+    setFeedback(null);
+    setExportingAll(true);
+    try {
+      const result = await exportAllUsersBackup(authToken);
+      triggerJsonDownload(result.filename, result.rawJson);
+      setFeedback({ type: 'success', text: `${result.summaryText}（文件：${result.filename}）` });
+      pushToast('全部用户数据备份已开始下载', 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '导出失败，请稍后重试';
+      if (msg.includes('401')) {
+        logoutAccount(true);
+        pushToast('登录状态已失效，请重新登录', 'warning');
+        return;
+      }
+      setFeedback({ type: 'error', text: msg });
+    } finally {
+      setExportingAll(false);
+    }
+  };
+
   return (
     <div
       className="no-print fixed inset-0 z-[75] flex items-center justify-center p-4 bg-slate-900/45 backdrop-blur-xs overflow-y-auto"
@@ -205,7 +267,7 @@ export function AccountSecurityModal() {
                 id="security-modal-title"
                 className="text-base sm:text-lg font-black text-slate-800 leading-tight"
               >
-                账号安全与密码
+                账号安全与数据备份
               </h2>
               <p className="text-[11px] font-bold text-slate-400 mt-0.5">
                 当前登录：@{authUser.username}（{isOwner ? '主账号' : '成员账号'}）
@@ -223,25 +285,30 @@ export function AccountSecurityModal() {
           </button>
         </div>
 
-        {/* Tab 切换（仅 owner 可见成员重置 Tab） */}
-        {isOwner && (
-          <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-canvas border border-card-border">
-            <button
-              type="button"
-              onClick={() => {
-                setTab('self');
-                setFeedback(null);
-              }}
-              className={[
-                'min-h-[38px] rounded-xl text-xs font-black inline-flex items-center justify-center gap-1.5 transition cursor-pointer',
-                tab === 'self'
-                  ? 'bg-brand text-white shadow-xs'
-                  : 'text-slate-500 hover:text-slate-700',
-              ].join(' ')}
-            >
-              <KeyRound className="w-3.5 h-3.5" />
-              修改我的密码
-            </button>
+        {/* Tab 切换（所有用户可见「修改密码」「数据备份」，仅 owner 可见「重置成员」） */}
+        <div
+          className={[
+            'grid gap-1.5 p-1 rounded-2xl bg-canvas border border-card-border',
+            isOwner ? 'grid-cols-3' : 'grid-cols-2',
+          ].join(' ')}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setTab('self');
+              setFeedback(null);
+            }}
+            className={[
+              'min-h-[38px] rounded-xl text-[11px] sm:text-xs font-black inline-flex items-center justify-center gap-1 transition cursor-pointer',
+              tab === 'self'
+                ? 'bg-brand text-white shadow-xs'
+                : 'text-slate-500 hover:text-slate-700',
+            ].join(' ')}
+          >
+            <KeyRound className="w-3.5 h-3.5 shrink-0" />
+            <span>改密码</span>
+          </button>
+          {isOwner && (
             <button
               type="button"
               onClick={() => {
@@ -249,17 +316,33 @@ export function AccountSecurityModal() {
                 setFeedback(null);
               }}
               className={[
-                'min-h-[38px] rounded-xl text-xs font-black inline-flex items-center justify-center gap-1.5 transition cursor-pointer',
+                'min-h-[38px] rounded-xl text-[11px] sm:text-xs font-black inline-flex items-center justify-center gap-1 transition cursor-pointer',
                 tab === 'members'
                   ? 'bg-advanced text-white shadow-xs'
                   : 'text-slate-500 hover:text-slate-700',
               ].join(' ')}
             >
-              <Users className="w-3.5 h-3.5" />
-              重置成员密码
+              <Users className="w-3.5 h-3.5 shrink-0" />
+              <span>重置成员</span>
             </button>
-          </div>
-        )}
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setTab('backup');
+              setFeedback(null);
+            }}
+            className={[
+              'min-h-[38px] rounded-xl text-[11px] sm:text-xs font-black inline-flex items-center justify-center gap-1 transition cursor-pointer',
+              tab === 'backup'
+                ? 'bg-mastered text-white shadow-xs'
+                : 'text-slate-500 hover:text-slate-700',
+            ].join(' ')}
+          >
+            <Archive className="w-3.5 h-3.5 shrink-0" />
+            <span>数据备份</span>
+          </button>
+        </div>
 
         {feedback && (
           <div
@@ -360,7 +443,7 @@ export function AccountSecurityModal() {
               </TactileButton>
             </div>
           </form>
-        ) : (
+        ) : tab === 'members' ? (
           <form onSubmit={(e) => void handleResetMember(e)} className="space-y-3">
             {loadingMembers ? (
               <div className="py-6 text-center text-xs font-bold text-slate-400 inline-flex w-full items-center justify-center gap-2">
@@ -448,6 +531,64 @@ export function AccountSecurityModal() {
               </>
             )}
           </form>
+        ) : (
+          <div className="space-y-3.5">
+            <div className="rounded-2xl bg-canvas border-2 border-card-border p-3.5 space-y-2">
+              <div className="flex items-center gap-2 text-xs font-black text-slate-700">
+                <Archive className="w-4 h-4 text-mastered-dark shrink-0" />
+                <span>学期归档与备份说明</span>
+              </div>
+              <ul className="space-y-1.5 text-[11px] font-semibold text-slate-500 leading-relaxed list-disc pl-4">
+                <li>
+                  导出 JSON 包含个人档案、全部错题、日常杂说、AI 闯关记录、知识点点亮进度、待打印队列与云端收集箱未整理项。
+                </li>
+                <li>
+                  建议每学期末或升年级前导出一次，按「2026秋-六年级上」等格式留档；升年级后历史记录仍保留在成长时间轴中。
+                </li>
+                <li>
+                  安全保证：导出文件已严格剔除密码哈希、盐值、邀请码、会话令牌与 API 密钥。
+                </li>
+              </ul>
+            </div>
+
+            <div className="space-y-2.5">
+              <TactileButton
+                variant="success"
+                fullWidth
+                disabled={exportingSelf || exportingAll}
+                onClick={() => void handleExportSelf()}
+              >
+                {exportingSelf ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Download className="w-4 h-4" />
+                )}
+                导出我的全部备份 (JSON)
+              </TactileButton>
+
+              {isOwner && (
+                <TactileButton
+                  variant="advanced"
+                  fullWidth
+                  disabled={exportingSelf || exportingAll}
+                  onClick={() => void handleExportAll()}
+                >
+                  {exportingAll ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Users className="w-4 h-4" />
+                  )}
+                  导出全部用户备份 (JSON · 主账号)
+                </TactileButton>
+              )}
+            </div>
+
+            <div className="flex justify-end pt-1">
+              <TactileButton variant="surface" onClick={closeSecurityModal}>
+                关闭
+              </TactileButton>
+            </div>
+          </div>
         )}
       </div>
     </div>
