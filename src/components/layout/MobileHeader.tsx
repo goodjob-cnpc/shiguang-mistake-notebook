@@ -1,4 +1,4 @@
-import { Menu, Camera } from 'lucide-react';
+import { Menu, Camera, LogOut } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { formatGradeDisplay } from '../../types/schema';
 import { AvatarBadge } from '../mascot/AvatarBadge';
@@ -11,6 +11,7 @@ import { TactileButton } from '../ui/TactileButton';
 export function MobileHeader() {
   const userProfile = useAppStore((s) => s.userProfile);
   const openProfileModal = useAppStore((s) => s.openProfileModal);
+  const logoutAccount = useAppStore((s) => s.logoutAccount);
   const setMobileDrawerOpen = useAppStore((s) => s.setMobileDrawerOpen);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
 
@@ -57,6 +58,15 @@ export function MobileHeader() {
           <Camera className="w-4 h-4" />
           <span className="text-xs sm:text-sm">速传收集</span>
         </TactileButton>
+        <button
+          type="button"
+          onClick={() => logoutAccount()}
+          title="切换账号"
+          aria-label="切换账号或退出登录"
+          className="w-10 h-10 rounded-2xl bg-canvas border-2 border-card-border text-slate-500 hover:text-danger hover:border-danger/40 inline-flex items-center justify-center cursor-pointer"
+        >
+          <LogOut className="w-4 h-4" />
+        </button>
       </div>
     </header>
   );

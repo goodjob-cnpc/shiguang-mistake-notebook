@@ -197,7 +197,7 @@ export function QuizView() {
             <span>正在为你定制 {formatGradeDisplay(targetGrade)} · {subject} 闯关试卷...</span>
           </div>
           <p className="text-xs font-bold text-slate-500">
-            自动按 1. Gemini → 2. OpenAI → 3. 本地题库 优先级生成 {count} 道混合题型
+            正在结合你的知识底座与薄弱考点定制 {count} 道混合题型
           </p>
         </section>
       )}

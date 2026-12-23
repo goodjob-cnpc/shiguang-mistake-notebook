@@ -1,4 +1,4 @@
-import { Sparkles, X, Settings, History } from 'lucide-react';
+import { Sparkles, X, History } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import {
   ALL_GRADES,
@@ -75,15 +75,6 @@ export function QuizConfigPanel({
   const pendingQuizTarget = useAppStore((s) => s.pendingQuizTarget);
   const clearPendingQuizTarget = useAppStore((s) => s.clearPendingQuizTarget);
   const quizRecords = useAppStore((s) => s.quizRecords);
-  const aiConfig = useAppStore((s) => s.aiConfig);
-  const openAISettings = useAppStore((s) => s.openAISettings);
-
-  const activeEngineLabel =
-    aiConfig.gemini.enabled && aiConfig.gemini.apiKey.trim()
-      ? `Gemini（${aiConfig.gemini.model}）`
-      : aiConfig.openai.enabled && aiConfig.openai.apiKey.trim()
-        ? `OpenAI（${aiConfig.openai.model}）`
-        : '本地智能题库引擎';
 
   return (
     <div className="space-y-5">
@@ -231,8 +222,8 @@ export function QuizConfigPanel({
           </div>
         </div>
 
-        {/* 底部出题按钮与引擎提示 */}
-        <div className="pt-2 space-y-2.5">
+        {/* 底部出题按钮 */}
+        <div className="pt-2 space-y-2">
           <TactileButton
             variant="advanced"
             size="lg"
@@ -243,19 +234,9 @@ export function QuizConfigPanel({
             AI 生成闯关试卷（{count} 题）
           </TactileButton>
 
-          <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] font-bold text-slate-500">
-            <span>
-              当前首选引擎：<strong className="text-brand-dark">{activeEngineLabel}</strong>（Gemini → OpenAI → 本地）
-            </span>
-            <button
-              type="button"
-              onClick={openAISettings}
-              className="inline-flex items-center gap-1 text-brand-dark hover:underline cursor-pointer"
-            >
-              <Settings className="w-3.5 h-3.5" />
-              切换引擎
-            </button>
-          </div>
+          <p className="text-center text-[11px] font-bold text-slate-400">
+            智能题库与 AI 服务已在后台自动配置就绪，点击即可开始闯关
+          </p>
         </div>
       </section>
 

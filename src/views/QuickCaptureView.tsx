@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Camera,
   Image as ImageIcon,
@@ -11,17 +11,12 @@ import {
   ExternalLink,
   Loader2,
   ShieldCheck,
-  Lock,
-  Unlock,
+  LogOut,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { compressImageFile } from '../utils/imageUtils';
-import {
-  getActiveCloudToken,
-  hasValidCloudSession,
-  loginWithPasscode,
-  resolveSyncEndpointUrl,
-} from '../services/aiEngine';
+import { resolveSyncEndpointUrl } from '../services/aiEngine';
+import { AuthGateView } from '../components/auth/AuthGateView';
 import { XiaoSiFox } from '../components/mascot/XiaoSiFox';
 import { TactileButton } from '../components/ui/TactileButton';
 
@@ -61,9 +56,11 @@ interface CaptureLog {
 }
 
 export function QuickCaptureView() {
+  const authUser = useAppStore((s) => s.authUser);
+  const authToken = useAppStore((s) => s.authToken);
+  const authExpiresAt = useAppStore((s) => s.authExpiresAt);
+  const logoutAccount = useAppStore((s) => s.logoutAccount);
   const aiConfig = useAppStore((s) => s.aiConfig);
-  const updateAIConfig = useAppStore((s) => s.updateAIConfig);
-  const clearCloudSession = useAppStore((s) => s.clearCloudSession);
   const addInboxItem = useAppStore((s) => s.addInboxItem);
 
   const cameraRef = useRef<HTMLInputElement>(null);
@@ -74,8 +71,6 @@ export function QuickCaptureView() {
   const streamRef = useRef<MediaStream | null>(null);
   const timerRef = useRef<number | null>(null);
 
-  const [passcode, setPasscode] = useState('');
-  const [unlocking, setUnlocking] = useState(false);
   const [text, setText] = useState('');
   const [uploading, setUploading] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -93,47 +88,14 @@ export function QuickCaptureView() {
     };
   }, []);
 
-  const isUnlocked = hasValidCloudSession(aiConfig);
+  const isAuthenticated = Boolean(
+    authUser && authToken && (!authExpiresAt || authExpiresAt > Date.now()),
+  );
 
   const pushLog = (label: string, mode: 'cloud' | 'local') => {
     const now = new Date();
     const time = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
     setLogs((prev) => [{ id: `${Date.now()}`, label, mode, time }, ...prev].slice(0, 6));
-  };
-
-  const handleUnlock = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!passcode.trim()) {
-      setStatusMsg({ type: 'warning', text: '请输入个人访问口令' });
-      return;
-    }
-    setUnlocking(true);
-    setStatusMsg(null);
-    try {
-      const resolvedUrl = resolveSyncEndpointUrl(aiConfig.syncEndpointUrl);
-      const { sessionToken, expiresAt } = await loginWithPasscode(
-        resolvedUrl,
-        passcode,
-      );
-      updateAIConfig({
-        syncEndpointUrl: resolvedUrl,
-        cloudSessionToken: sessionToken,
-        cloudSessionExpiresAt: expiresAt,
-        webhookToken: '',
-      });
-      setPasscode('');
-      setStatusMsg({
-        type: 'success',
-        text: '口令解锁成功（7 天安全会话），现在拍照/传 PDF/语音都会直接同步到云端！',
-      });
-    } catch (err) {
-      setStatusMsg({
-        type: 'error',
-        text: err instanceof Error ? err.message : '解锁失败，请检查口令',
-      });
-    } finally {
-      setUnlocking(false);
-    }
   };
 
   const uploadToCloudOrLocal = async (params: {
@@ -152,8 +114,7 @@ export function QuickCaptureView() {
 
     try {
       const endpoint = resolveSyncEndpointUrl(aiConfig.syncEndpointUrl);
-      const activeToken = getActiveCloudToken(aiConfig);
-      if (endpoint && activeToken) {
+      if (endpoint && authToken) {
         const form = new FormData();
         form.append('kind', params.kind);
         form.append('sourceChannel', 'quick_capture');
@@ -165,13 +126,13 @@ export function QuickCaptureView() {
 
         const res = await fetch(endpoint, {
           method: 'POST',
-          headers: { Authorization: `Bearer ${activeToken}` },
+          headers: { Authorization: `Bearer ${authToken}` },
           body: form,
         });
 
         if (res.status === 401) {
-          clearCloudSession();
-          throw new Error('会话已过期，请重新输入口令解锁');
+          logoutAccount(true);
+          throw new Error('登录已过期，请重新登录');
         }
         if (!res.ok) {
           throw new Error(`云端返回 HTTP ${res.status}`);
@@ -200,7 +161,7 @@ export function QuickCaptureView() {
       setText('');
       setStatusMsg({
         type: 'warning',
-        text: '当前未解锁云端会话，已暂存本机队列；输入上方口令解锁即可直传云端。',
+        text: '当前未连接云端账号，已暂存本机队列；登录后即可直传你的专属收集箱。',
       });
       pushLog(params.sourceLabel, 'local');
     } catch (err) {
@@ -234,7 +195,7 @@ export function QuickCaptureView() {
       await uploadToCloudOrLocal({
         kind: 'photo',
         sourceLabel: label,
-        content: '（速传试卷/错题照片，待 Gemini 批改与识别）',
+        content: '（速传试卷/错题照片，待智能批改与识别）',
         file: blob,
         fileName: 'capture.jpg',
         mimeType: 'image/jpeg',
@@ -262,7 +223,7 @@ export function QuickCaptureView() {
       await uploadToCloudOrLocal({
         kind: 'pdf',
         sourceLabel: '全平台速传 · PDF',
-        content: `（PDF 文档：${file.name}，待 Gemini 拆题批改）`,
+        content: `（PDF 文档：${file.name}，待智能拆题批改）`,
         file,
         fileName: file.name,
         mimeType: 'application/pdf',
@@ -332,7 +293,7 @@ export function QuickCaptureView() {
           uploadToCloudOrLocal({
             kind: 'audio',
             sourceLabel: '全平台速传 · 语音',
-            content: '（速传语音录音，待 Gemini 听写并归类）',
+            content: '（速传语音录音，待智能听写并归类）',
             file: blob,
             fileName: `voice-${Date.now()}.${ext}`,
             mimeType: resolvedMime,
@@ -368,6 +329,14 @@ export function QuickCaptureView() {
     });
   };
 
+  if (!isAuthenticated || !authUser) {
+    return (
+      <div className="min-h-screen bg-canvas px-4 py-6">
+        <AuthGateView compact />
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-canvas px-4 py-5 sm:py-8">
       <div className="max-w-md mx-auto space-y-4">
@@ -378,66 +347,36 @@ export function QuickCaptureView() {
             </div>
             <div className="min-w-0">
               <h1 className="text-lg font-black text-slate-800 leading-tight truncate">
-                拾光速传
+                {authUser.displayName || authUser.username} 的速传箱
               </h1>
-              <div className="inline-flex items-center gap-1 text-[11px] font-bold mt-0.5 text-slate-500">
-                {isUnlocked ? (
-                  <>
-                    <ShieldCheck className="w-3.5 h-3.5 text-mastered-dark" />
-                    <span className="text-mastered-dark">安全云端已解锁</span>
-                  </>
-                ) : (
-                  <>
-                    <Lock className="w-3.5 h-3.5 text-pending-dark" />
-                    <span className="text-pending-dark">口令解锁后直传云端</span>
-                  </>
-                )}
+              <div className="inline-flex items-center gap-1 text-[11px] font-bold mt-0.5 text-mastered-dark">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>已登录 @{authUser.username} · 直传专属云端</span>
               </div>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              window.location.href = window.location.pathname;
-            }}
-            className="min-h-[38px] px-3 rounded-2xl bg-white border-2 border-card-border text-xs font-black text-slate-600 inline-flex items-center gap-1 hover:border-brand transition cursor-pointer shrink-0"
-          >
-            <span>完整版</span>
-            <ExternalLink className="w-3.5 h-3.5" />
-          </button>
-        </header>
-
-        {/* 未解锁时显示极简口令输入（零 Token 出现在 URL 中） */}
-        {!isUnlocked && (
-          <form
-            onSubmit={(e) => void handleUnlock(e)}
-            className="bg-white rounded-3xl p-3.5 border-2 border-card-border flex gap-2"
-          >
-            <input
-              type="password"
-              autoComplete="current-password"
-              value={passcode}
-              onChange={(e) => setPasscode(e.target.value)}
-              placeholder="输入个人口令解锁云同步..."
-              className="flex-1 min-w-0 min-h-[40px] rounded-xl border-2 border-card-border bg-canvas px-3 text-xs font-bold text-slate-800 focus:outline-none focus:border-brand"
-            />
-            <TactileButton
-              type="submit"
-              variant="success"
-              size="sm"
-              disabled={unlocking}
-              className="shrink-0 min-h-[40px]"
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => logoutAccount()}
+              title="切换账号"
+              className="min-h-[38px] px-2.5 rounded-2xl bg-white border-2 border-card-border text-xs font-black text-slate-500 inline-flex items-center gap-1 hover:border-danger/40 hover:text-danger transition cursor-pointer"
             >
-              {unlocking ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Unlock className="w-3.5 h-3.5" />
-              )}
-              解锁
-            </TactileButton>
-          </form>
-        )}
+              <LogOut className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                window.location.href = window.location.pathname;
+              }}
+              className="min-h-[38px] px-3 rounded-2xl bg-white border-2 border-card-border text-xs font-black text-slate-600 inline-flex items-center gap-1 hover:border-brand transition cursor-pointer shrink-0"
+            >
+              <span>完整版</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </header>
 
         {statusMsg && (
           <div

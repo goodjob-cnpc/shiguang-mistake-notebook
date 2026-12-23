@@ -67,6 +67,14 @@ export function formatGradeDisplay(grade: Grade): string {
   return getGradeMeta(grade).label;
 }
 
+export interface AuthUser {
+  id: string;
+  username: string;
+  role: 'owner' | 'member';
+  displayName: string;
+  wechatBound?: boolean;
+}
+
 export interface UserProfile {
   id: string;
   name: string;

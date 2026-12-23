@@ -8,9 +8,11 @@ import {
   SEED_REFLECTIONS,
 } from '../data/seed';
 import { DEFAULT_SYNC_ENDPOINT_URL } from '../services/aiEngine';
+import type { CloudWorkspacePayload } from '../services/authCloudApi';
 import {
   getStageByGrade,
   type AIConfig,
+  type AuthUser,
   type ErrorDimension,
   type Grade,
   type InboxItem,
@@ -89,6 +91,9 @@ export const DEFAULT_AI_CONFIG: AIConfig = {
 };
 
 interface PersistedSlice {
+  authUser: AuthUser | null;
+  authToken: string;
+  authExpiresAt: number;
   userProfile: UserProfile;
   knowledgeNodes: KnowledgeNode[];
   mistakes: Mistake[];
@@ -112,10 +117,19 @@ interface AppState extends PersistedSlice {
   autoSyncStage: 'idle' | 'pulling' | 'organizing';
   autoSyncMessage: string | null;
   cloudGeminiConfigured: boolean;
+  cloudWorkspaceLoaded: boolean;
+  cloudSyncStatus: 'idle' | 'syncing' | 'synced' | 'error';
+  cloudWorkspaceVersion: number;
   lastOrganizeReport: OrganizeReport | null;
   toasts: ToastItem[];
 
   // Actions
+  setAuthSession: (user: AuthUser, token: string, expiresAt: number) => void;
+  setCloudSyncStatus: (status: 'idle' | 'syncing' | 'synced' | 'error') => void;
+  setCloudWorkspaceVersion: (version: number) => void;
+  setCloudWorkspaceLoaded: (loaded: boolean) => void;
+  hydrateFromCloudWorkspace: (payload: CloudWorkspacePayload) => void;
+  logoutAccount: (silent?: boolean) => void;
   setActiveTab: (tab: NavTab) => void;
   setSelectedTimelineGrade: (grade: Grade) => void;
   setSelectedKnowledgeSystem: (system: KnowledgeSystem) => void;
@@ -172,6 +186,9 @@ interface AppState extends PersistedSlice {
 }
 
 const INITIAL_PERSISTED: PersistedSlice = {
+  authUser: null,
+  authToken: '',
+  authExpiresAt: 0,
   userProfile: DEFAULT_PROFILE,
   knowledgeNodes: CLEAN_KNOWLEDGE_NODES,
   mistakes: [],
@@ -205,8 +222,111 @@ export const useAppStore = create<AppState>()(
       autoSyncStage: 'idle',
       autoSyncMessage: null,
       cloudGeminiConfigured: true,
+      cloudWorkspaceLoaded: false,
+      cloudSyncStatus: 'idle',
+      cloudWorkspaceVersion: 0,
       lastOrganizeReport: null,
       toasts: [],
+
+      setAuthSession: (user, token, expiresAt) => {
+        set((state) => ({
+          authUser: user,
+          authToken: token,
+          authExpiresAt: expiresAt,
+          cloudWorkspaceLoaded: false,
+          cloudSyncStatus: 'idle',
+          aiConfig: {
+            ...state.aiConfig,
+            syncEndpointUrl: state.aiConfig.syncEndpointUrl?.trim() || DEFAULT_SYNC_ENDPOINT_URL,
+            cloudSessionToken: token,
+            cloudSessionExpiresAt: expiresAt,
+            webhookToken: '',
+            autoPullWeChat: true,
+            autoOrganize: true,
+          },
+        }));
+      },
+
+      setCloudSyncStatus: (status) => set({ cloudSyncStatus: status }),
+      setCloudWorkspaceVersion: (version) => set({ cloudWorkspaceVersion: version }),
+      setCloudWorkspaceLoaded: (loaded) => set({ cloudWorkspaceLoaded: loaded }),
+
+      hydrateFromCloudWorkspace: (payload) => {
+        const overrides = payload.knowledgeNodeOverrides ?? {};
+        const mergedNodes = CLEAN_KNOWLEDGE_NODES.map((node) => {
+          const ov = overrides[node.id];
+          if (!ov) return { ...node };
+          return {
+            ...node,
+            status: ov.status ?? node.status,
+            source: ov.source ?? node.source,
+            updatedAt: ov.updatedAt ?? node.updatedAt,
+          };
+        });
+        const mergedGrade: Grade = payload.profile?.currentGrade ?? DEFAULT_PROFILE.currentGrade;
+        const mergedProfile: UserProfile = {
+          ...DEFAULT_PROFILE,
+          ...payload.profile,
+          currentGrade: mergedGrade,
+          stage: getStageByGrade(mergedGrade),
+          advancedTopics: Array.isArray(payload.profile?.advancedTopics)
+            ? payload.profile.advancedTopics
+            : [],
+          stars: typeof payload.profile?.stars === 'number' ? payload.profile.stars : 0,
+        };
+        set({
+          userProfile: mergedProfile,
+          selectedTimelineGrade: mergedGrade,
+          knowledgeNodes: mergedNodes,
+          mistakes: Array.isArray(payload.mistakes) ? payload.mistakes : [],
+          reflections: Array.isArray(payload.reflections) ? payload.reflections : [],
+          quizRecords: Array.isArray(payload.quizRecords) ? payload.quizRecords : [],
+          selectedPrintMistakeIds: Array.isArray(payload.selectedPrintMistakeIds)
+            ? payload.selectedPrintMistakeIds
+            : [],
+          cloudWorkspaceVersion: payload.version ?? 1,
+          cloudWorkspaceLoaded: true,
+          cloudSyncStatus: 'synced',
+          lastOrganizeReport: null,
+          mistakeFilters: { ...DEFAULT_MISTAKE_FILTERS },
+          pendingQuizTarget: null,
+        });
+      },
+
+      logoutAccount: (silent = false) => {
+        set((state) => ({
+          authUser: null,
+          authToken: '',
+          authExpiresAt: 0,
+          cloudWorkspaceLoaded: false,
+          cloudSyncStatus: 'idle',
+          cloudWorkspaceVersion: 0,
+          userProfile: { ...DEFAULT_PROFILE },
+          knowledgeNodes: CLEAN_KNOWLEDGE_NODES.map((n) => ({ ...n })),
+          mistakes: [],
+          reflections: [],
+          quizRecords: [],
+          inboxItems: [],
+          selectedPrintMistakeIds: [],
+          selectedTimelineGrade: DEFAULT_PROFILE.currentGrade,
+          mistakeFilters: { ...DEFAULT_MISTAKE_FILTERS },
+          pendingQuizTarget: null,
+          isProfileModalOpen: false,
+          isAISettingsOpen: false,
+          isMobileDrawerOpen: false,
+          lastOrganizeReport: null,
+          activeTab: 'growth',
+          aiConfig: {
+            ...state.aiConfig,
+            cloudSessionToken: '',
+            cloudSessionExpiresAt: 0,
+            webhookToken: '',
+          },
+        }));
+        if (!silent) {
+          get().pushToast('已安全退出当前账号', 'info');
+        }
+      },
 
       setActiveTab: (tab) => {
         set((state) => ({
@@ -773,6 +893,12 @@ export const useAppStore = create<AppState>()(
         if (Object.keys(patch).length > 0) {
           state.updateAIConfig(patch);
         }
+        if (
+          state.authExpiresAt &&
+          state.authExpiresAt <= Date.now()
+        ) {
+          state.logoutAccount(true);
+        }
         // 自动清除旧版内置示例错题，或此前因旧模型 404 降级生成的飞书离线占位错题（绝不误删真实 AI 错题）
         if (
           state.mistakes.length > 0 &&
@@ -785,6 +911,9 @@ export const useAppStore = create<AppState>()(
         }
       },
       partialize: (state) => ({
+        authUser: state.authUser,
+        authToken: state.authToken,
+        authExpiresAt: state.authExpiresAt,
         userProfile: state.userProfile,
         knowledgeNodes: state.knowledgeNodes,
         mistakes: state.mistakes,

@@ -756,3 +756,453 @@ test('Worker enforces CORS allowlist, blocks query ?token=, supports passcode lo
     globalThis.fetch = originalFetch;
   }
 });
+
+function createMockD1() {
+  const users = new Map();
+  const workspaces = new Map();
+  const mistakes = new Map(); // key: `${user_id}::${id}`
+  const inbox = new Map(); // key: `${user_id}::${id}`
+
+  function makeStmt(sql, params = []) {
+    const s = sql.replace(/\s+/g, ' ').trim();
+    return {
+      bind: (...args) => makeStmt(sql, args),
+      first: async () => {
+        if (s.startsWith('SELECT COUNT(*) AS cnt FROM users')) {
+          return { cnt: users.size };
+        }
+        if (s.startsWith('SELECT id, username, password_hash') && s.includes('WHERE username = ?')) {
+          for (const u of users.values()) {
+            if (u.username === params[0]) return { ...u };
+          }
+          return null;
+        }
+        if (s.startsWith('SELECT id, username, password_hash') && s.includes('WHERE id = ?')) {
+          const u = users.get(params[0]);
+          return u ? { ...u } : null;
+        }
+        if (s.startsWith('SELECT version FROM user_workspaces WHERE user_id = ?')) {
+          const ws = workspaces.get(params[0]);
+          return ws ? { version: ws.version } : null;
+        }
+        if (s.startsWith('SELECT profile_json, reflections_json')) {
+          const ws = workspaces.get(params[0]);
+          return ws ? { ...ws } : null;
+        }
+        if (s.startsWith('SELECT COUNT(*) AS cnt FROM user_inbox_items WHERE user_id = ?')) {
+          let cnt = 0;
+          for (const row of inbox.values()) {
+            if (row.user_id === params[0]) cnt += 1;
+          }
+          return { cnt };
+        }
+        return null;
+      },
+      all: async () => {
+        if (s.startsWith('SELECT data_json FROM user_mistakes WHERE user_id = ?')) {
+          const list = Array.from(mistakes.values())
+            .filter((m) => m.user_id === params[0])
+            .sort((a, b) => b.updated_at - a.updated_at)
+            .map((m) => ({ data_json: m.data_json }));
+          return { results: list };
+        }
+        if (s.startsWith('SELECT id FROM user_inbox_items WHERE user_id = ?')) {
+          const list = Array.from(inbox.values())
+            .filter((r) => r.user_id === params[0])
+            .map((r) => ({ id: r.id }));
+          return { results: list };
+        }
+        if (s.startsWith('SELECT id, kind, source_channel')) {
+          const list = Array.from(inbox.values())
+            .filter((r) => r.user_id === params[0])
+            .sort((a, b) => b.inserted_at - a.inserted_at)
+            .slice(0, params[1] ?? 100);
+          return { results: list };
+        }
+        return { results: [] };
+      },
+      run: async () => {
+        if (s.startsWith('INSERT INTO users')) {
+          users.set(params[0], {
+            id: params[0],
+            username: params[1],
+            password_hash: params[2],
+            password_salt: params[3],
+            role: params[4],
+            display_name: params[5],
+            feishu_chat_id: params[6],
+            wechat_openid: null,
+            wechat_unionid: null,
+            created_at: params[7],
+            updated_at: params[8],
+          });
+        } else if (s.startsWith('INSERT INTO user_workspaces') && s.includes('ON CONFLICT')) {
+          workspaces.set(params[0], {
+            user_id: params[0],
+            profile_json: params[1],
+            reflections_json: params[2],
+            quiz_records_json: params[3],
+            knowledge_overrides_json: params[4],
+            selected_print_ids_json: params[5],
+            version: params[6],
+            updated_at: params[7],
+          });
+        } else if (s.startsWith('INSERT INTO user_workspaces')) {
+          workspaces.set(params[0], {
+            user_id: params[0],
+            profile_json: params[1],
+            reflections_json: '[]',
+            quiz_records_json: '[]',
+            knowledge_overrides_json: '{}',
+            selected_print_ids_json: '[]',
+            version: 1,
+            updated_at: params[2],
+          });
+        } else if (s.startsWith('DELETE FROM user_mistakes WHERE user_id = ?')) {
+          for (const [k, v] of mistakes.entries()) {
+            if (v.user_id === params[0]) mistakes.delete(k);
+          }
+        } else if (s.startsWith('INSERT OR REPLACE INTO user_mistakes')) {
+          mistakes.set(`${params[1]}::${params[0]}`, {
+            id: params[0],
+            user_id: params[1],
+            data_json: params[2],
+            created_at: params[3],
+            updated_at: params[4],
+          });
+        } else if (s.startsWith('UPDATE users SET display_name')) {
+          const u = users.get(params[2]);
+          if (u) {
+            u.display_name = params[0];
+            u.updated_at = params[1];
+          }
+        } else if (s.startsWith('INSERT OR IGNORE INTO user_inbox_items')) {
+          const key = `${params[1]}::${params[0]}`;
+          if (!inbox.has(key)) {
+            inbox.set(key, {
+              id: params[0],
+              user_id: params[1],
+              kind: params[2],
+              source_channel: params[3],
+              source_label: params[4],
+              content: params[5],
+              image_data_url: params[6],
+              attachment_data_url: params[7],
+              attachment_name: params[8],
+              attachment_mime_type: params[9],
+              created_at: params[10],
+              inserted_at: params[11],
+            });
+          }
+        } else if (s.startsWith('DELETE FROM user_inbox_items WHERE user_id = ? AND id = ?')) {
+          inbox.delete(`${params[0]}::${params[1]}`);
+        }
+        return { success: true };
+      },
+    };
+  }
+
+  return {
+    prepare: (sql) => makeStmt(sql),
+    batch: async (stmts) => {
+      const results = [];
+      for (const st of stmts) {
+        results.push(await st.run());
+      }
+      return results;
+    },
+  };
+}
+
+test('Worker multi-user D1 auth, workspace isolation, Feishu owner-only pull, and per-user Gemini quota', async () => {
+  const kvStore = new Map();
+  const mockDb = createMockD1();
+  const env = {
+    INBOX_KV: {
+      get: async (k) => kvStore.get(k) ?? null,
+      put: async (k, v) => {
+        kvStore.set(k, v);
+      },
+    },
+    DB: mockDb,
+    INVITE_CODE: 'SG-INVITE-99',
+    SESSION_SECRET: 'multi_user_test_hmac_secret',
+    FEISHU_APP_ID: 'cli_test_feishu',
+    FEISHU_APP_SECRET: 'secret_test_feishu',
+    GEMINI_API_KEY: 'mock_gemini_key',
+    GEMINI_DAILY_LIMIT: '10',
+    GEMINI_USER_DAILY_LIMIT: '1',
+  };
+  const ctx = { waitUntil: () => {} };
+
+  // 0. Health reports multi-user+d1 and database configured
+  let res = await worker.fetch(new Request('https://example.com/health'), env, ctx);
+  const health = await res.json();
+  assert.equal(health.authMode, 'multi-user+d1');
+  assert.equal(health.configured.database, true);
+
+  // 1. Register rejected with wrong invite code
+  res = await worker.fetch(
+    new Request('https://example.com/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '9.9.9.1' },
+      body: JSON.stringify({
+        username: 'xixi',
+        password: 'password123',
+        inviteCode: 'WRONG',
+      }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 403);
+
+  // 2. First user becomes owner
+  res = await worker.fetch(
+    new Request('https://example.com/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '9.9.9.2' },
+      body: JSON.stringify({
+        username: 'xixi',
+        password: 'password123',
+        inviteCode: 'SG-INVITE-99',
+        name: '希希',
+        currentGrade: '六年级',
+      }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 201);
+  const regA = await res.json();
+  assert.equal(regA.user.role, 'owner');
+  assert.equal(regA.sessionToken.startsWith('sgs2.'), true);
+
+  // 3. Duplicate username rejected
+  res = await worker.fetch(
+    new Request('https://example.com/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '9.9.9.2' },
+      body: JSON.stringify({
+        username: 'XiXi',
+        password: 'password123',
+        inviteCode: 'SG-INVITE-99',
+      }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 409);
+
+  // 4. Second user becomes member
+  res = await worker.fetch(
+    new Request('https://example.com/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '9.9.9.3' },
+      body: JSON.stringify({
+        username: 'dudu',
+        password: 'password456',
+        inviteCode: 'SG-INVITE-99',
+        name: '嘟嘟',
+        currentGrade: '四年级',
+      }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 201);
+  const regB = await res.json();
+  assert.equal(regB.user.role, 'member');
+
+  // 5. Login succeeds with correct password & fails with wrong password
+  res = await worker.fetch(
+    new Request('https://example.com/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '9.9.9.4' },
+      body: JSON.stringify({ username: 'xixi', password: 'wrong' }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 401);
+
+  res = await worker.fetch(
+    new Request('https://example.com/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '9.9.9.4' },
+      body: JSON.stringify({ username: 'xixi', password: 'password123' }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 200);
+  const loginA = await res.json();
+  assert.equal(loginA.user.username, 'xixi');
+
+  // 6. Workspace isolation: User A saves mistakes, User B cannot see them
+  res = await worker.fetch(
+    new Request('https://example.com/api/workspace', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${loginA.sessionToken}`,
+      },
+      body: JSON.stringify({
+        profile: { name: '希希', currentGrade: '六年级', stars: 45 },
+        mistakes: [{ id: 'm_a1', questionText: '希希专属错题', createdAt: '2026-12-23' }],
+        reflections: [{ id: 'r_a1', content: '希希杂说' }],
+        quizRecords: [],
+        knowledgeNodeOverrides: { gs_5_app_01: { status: 'mastered' } },
+        selectedPrintMistakeIds: ['m_a1'],
+      }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 200);
+  const savedA = await res.json();
+  assert.equal(savedA.version, 2);
+
+  res = await worker.fetch(
+    new Request('https://example.com/api/workspace', {
+      headers: { Authorization: `Bearer ${regB.sessionToken}` },
+    }),
+    env,
+    ctx,
+  );
+  const wsB = await res.json();
+  assert.equal(wsB.workspace.profile.name, '嘟嘟');
+  assert.equal(wsB.workspace.mistakes.length, 0);
+  assert.equal(wsB.workspace.reflections.length, 0);
+  assert.deepEqual(wsB.workspace.knowledgeNodeOverrides, {});
+
+  // 7. Inbox isolation & Feishu owner-only pull
+  res = await worker.fetch(
+    new Request('https://example.com/api/inbox', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${regB.sessionToken}`,
+      },
+      body: JSON.stringify({ id: 'b_note_1', content: '嘟嘟的私密错题笔记' }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 200);
+
+  const originalFetch = globalThis.fetch;
+  let feishuCalls = 0;
+  globalThis.fetch = async (input) => {
+    const reqUrl = String(input);
+    if (reqUrl.includes('open.feishu.cn')) {
+      feishuCalls += 1;
+      if (reqUrl.includes('tenant_access_token')) {
+        return new Response(JSON.stringify({ code: 0, tenant_access_token: 'tok' }), {
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (reqUrl.includes('/im/v1/chats?')) {
+        return new Response(
+          JSON.stringify({ code: 0, data: { items: [{ chat_id: 'oc_1', name: '群' }] } }),
+          { headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (reqUrl.includes('/im/v1/messages?')) {
+        return new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              items: [
+                {
+                  message_id: 'om_owner_only',
+                  msg_type: 'text',
+                  sender: { sender_type: 'user' },
+                  body: { content: JSON.stringify({ text: '希希飞书群资料' }) },
+                },
+              ],
+            },
+          }),
+          { headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+    }
+    return new Response(JSON.stringify({ candidates: [] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  try {
+    // Member B GET /api/inbox must NOT trigger Feishu pull and sees only own item
+    res = await worker.fetch(
+      new Request('https://example.com/api/inbox', {
+        headers: { Authorization: `Bearer ${regB.sessionToken}` },
+      }),
+      env,
+      ctx,
+    );
+    const inboxB = await res.json();
+    assert.equal(feishuCalls, 0);
+    assert.equal(inboxB.items.length, 1);
+    assert.equal(inboxB.items[0].id, 'b_note_1');
+
+    // Owner A GET /api/inbox DOES pull Feishu message and does NOT see B's item
+    res = await worker.fetch(
+      new Request('https://example.com/api/inbox', {
+        headers: { Authorization: `Bearer ${loginA.sessionToken}` },
+      }),
+      env,
+      ctx,
+    );
+    const inboxA = await res.json();
+    assert.equal(feishuCalls > 0, true);
+    assert.equal(inboxA.items.some((i) => i.id === 'b_note_1'), false);
+    assert.equal(inboxA.items.some((i) => i.content === '希希飞书群资料'), true);
+
+    // 8. Per-user Gemini quota: A allowed 1, blocked on 2nd; B still allowed 1
+    res = await worker.fetch(
+      new Request('https://example.com/api/gemini', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${loginA.sessionToken}`,
+        },
+        body: JSON.stringify({ model: 'gemini-3.5-flash-lite', body: {} }),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(res.status, 200);
+
+    res = await worker.fetch(
+      new Request('https://example.com/api/gemini', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${loginA.sessionToken}`,
+        },
+        body: JSON.stringify({ model: 'gemini-3.5-flash-lite', body: {} }),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(res.status, 429);
+
+    res = await worker.fetch(
+      new Request('https://example.com/api/gemini', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${regB.sessionToken}`,
+        },
+        body: JSON.stringify({ model: 'gemini-3.5-flash-lite', body: {} }),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(res.status, 200);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

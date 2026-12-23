@@ -16,7 +16,7 @@ export function getCorsHeaders(request: Request): Record<string, string> {
   }
   return {
     'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, X-Shiguang-Token, Authorization',
     'Access-Control-Max-Age': '600',
     Vary: 'Origin',
@@ -135,6 +135,129 @@ export async function verifySessionToken(
       return { valid: false };
     }
     return { valid: true, expiresAt: payload.exp };
+  } catch {
+    return { valid: false };
+  }
+}
+
+export async function hashPassword(
+  password: string,
+  saltB64?: string,
+): Promise<{ hash: string; salt: string }> {
+  const saltBytes = saltB64
+    ? base64UrlToBytes(saltB64) ?? crypto.getRandomValues(new Uint8Array(16))
+    : crypto.getRandomValues(new Uint8Array(16));
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    textEncoder.encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits'],
+  );
+  const derivedBits = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: saltBytes,
+      iterations: 100_000,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256,
+  );
+  return {
+    hash: bytesToBase64Url(new Uint8Array(derivedBits)),
+    salt: bytesToBase64Url(saltBytes),
+  };
+}
+
+export async function verifyPassword(
+  password: string,
+  expectedHash: string,
+  saltB64: string,
+): Promise<boolean> {
+  if (!password || !expectedHash || !saltB64) return false;
+  const { hash } = await hashPassword(password, saltB64);
+  return timingSafeEqualStr(hash, expectedHash);
+}
+
+export async function signUserSessionToken(
+  secret: string,
+  user: { id: string; username: string; role: 'owner' | 'member' },
+  ttlSeconds = 7 * 24 * 3600,
+): Promise<{ token: string; expiresAt: number }> {
+  const nowMs = Date.now();
+  const expiresAt = nowMs + ttlSeconds * 1000;
+  const payloadJson = JSON.stringify({
+    v: 2,
+    uid: user.id,
+    usr: user.username,
+    role: user.role,
+    iat: nowMs,
+    exp: expiresAt,
+  });
+  const payloadB64 = bytesToBase64Url(textEncoder.encode(payloadJson));
+  const unsigned = `sgs2.${payloadB64}`;
+  const sigBytes = await hmacSha256(secret, unsigned);
+  return {
+    token: `${unsigned}.${bytesToBase64Url(sigBytes)}`,
+    expiresAt,
+  };
+}
+
+export async function verifyUserSessionToken(
+  token: string,
+  secret: string,
+): Promise<{
+  valid: boolean;
+  userId?: string;
+  username?: string;
+  role?: 'owner' | 'member';
+  expiresAt?: number;
+}> {
+  if (!token || !secret || !token.startsWith('sgs2.')) {
+    return { valid: false };
+  }
+  const parts = token.split('.');
+  if (parts.length !== 3) {
+    return { valid: false };
+  }
+  const unsigned = `${parts[0]}.${parts[1]}`;
+  const expectedSigBytes = await hmacSha256(secret, unsigned);
+  const expectedSigB64 = bytesToBase64Url(expectedSigBytes);
+  if (!timingSafeEqualStr(parts[2], expectedSigB64)) {
+    return { valid: false };
+  }
+  const payloadBytes = base64UrlToBytes(parts[1]);
+  if (!payloadBytes) {
+    return { valid: false };
+  }
+  try {
+    const payload = JSON.parse(textDecoder.decode(payloadBytes)) as {
+      v?: number;
+      uid?: string;
+      usr?: string;
+      role?: string;
+      exp?: number;
+    };
+    if (
+      payload.v !== 2 ||
+      typeof payload.uid !== 'string' ||
+      typeof payload.usr !== 'string' ||
+      typeof payload.exp !== 'number'
+    ) {
+      return { valid: false };
+    }
+    if (payload.exp <= Date.now()) {
+      return { valid: false };
+    }
+    const role: 'owner' | 'member' = payload.role === 'owner' ? 'owner' : 'member';
+    return {
+      valid: true,
+      userId: payload.uid,
+      username: payload.usr,
+      role,
+      expiresAt: payload.exp,
+    };
   } catch {
     return { valid: false };
   }

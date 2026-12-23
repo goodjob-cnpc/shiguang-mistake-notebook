@@ -1,103 +1,21 @@
-import { Settings, ChevronRight } from 'lucide-react';
-import { useAppStore } from '../store/useAppStore';
-import { hasCloudGeminiProxy } from '../services/aiEngine';
-import { TactileButton } from '../components/ui/TactileButton';
-import { WeChatAgentBridgeCard } from '../components/inbox/WeChatAgentBridgeCard';
 import { InboxDropZone } from '../components/inbox/InboxDropZone';
 import { InboxQueuePanel } from '../components/inbox/InboxQueuePanel';
+import { WeChatAgentBridgeCard } from '../components/inbox/WeChatAgentBridgeCard';
 
 export function InboxView() {
-  const aiConfig = useAppStore((s) => s.aiConfig);
-  const cloudGeminiConfigured = useAppStore((s) => s.cloudGeminiConfigured);
-  const openAISettings = useAppStore((s) => s.openAISettings);
-
-  const geminiLocalReady = aiConfig.gemini.enabled && Boolean(aiConfig.gemini.apiKey.trim());
-  const geminiProxyReady = hasCloudGeminiProxy(aiConfig);
-  const geminiCloudLocked = aiConfig.gemini.enabled && cloudGeminiConfigured && !geminiLocalReady && !geminiProxyReady;
-  const geminiReady = geminiLocalReady || geminiProxyReady;
-  const openaiReady = aiConfig.openai.enabled && Boolean(aiConfig.openai.apiKey.trim());
-
   return (
     <div className="space-y-6 animate-fade-up">
       {/* 顶部标题栏 */}
-      <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl sm:text-2xl lg:text-3xl font-black text-slate-800 tracking-tight">
-            多端极简收集箱
-          </h1>
-          <p className="text-xs sm:text-sm font-semibold text-slate-500 mt-1">
-            平时把试卷图、PDF、语音或灵感直接丢进飞书收集群，周末打开这里一键批量结构化入库
-          </p>
-        </div>
-
-        <TactileButton
-          variant="surface"
-          onClick={openAISettings}
-          className="shrink-0 w-full sm:w-auto"
-        >
-          <Settings className="w-4 h-4 text-brand-dark" />
-          <span>AI 引擎设置</span>
-        </TactileButton>
+      <section>
+        <h1 className="text-xl sm:text-2xl lg:text-3xl font-black text-slate-800 tracking-tight">
+          多端极简收集箱
+        </h1>
+        <p className="text-xs sm:text-sm font-semibold text-slate-500 mt-1">
+          随时拍照、上传 PDF、录音或粘贴文字，系统会在后台自动批改并归类到你的专属错题库
+        </p>
       </section>
 
-      {/* 三级优先 AI 引擎状态条 */}
-      <button
-        type="button"
-        onClick={openAISettings}
-        className="w-full text-left bg-white rounded-3xl p-4 border-2 border-card-border border-b-4 hover:border-brand/50 transition cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-      >
-        <div className="flex flex-wrap items-center gap-2 text-xs font-black">
-          <span className="text-slate-400">当前引擎优先级：</span>
-          <span
-            className={[
-              'px-2.5 py-1 rounded-xl border',
-              geminiReady
-                ? 'bg-brand-light text-brand-dark border-brand/40'
-                : geminiCloudLocked
-                  ? 'bg-pending-light text-pending-dark border-pending/40'
-                  : 'bg-unverified-light text-slate-500 border-slate-200',
-            ].join(' ')}
-          >
-            1. Gemini{' '}
-            {geminiLocalReady
-              ? '（已就绪）'
-              : geminiProxyReady
-                ? '（云端已就绪）'
-                : geminiCloudLocked
-                  ? '（云端已配 · 待解锁）'
-                  : '（未填 Key）'}
-          </span>
-          <span className="text-slate-300">→</span>
-          <span
-            className={[
-              'px-2.5 py-1 rounded-xl border',
-              openaiReady
-                ? 'bg-pending-light text-pending-dark border-pending/40'
-                : 'bg-unverified-light text-slate-500 border-slate-200',
-            ].join(' ')}
-          >
-            2. OpenAI {openaiReady ? '（已就绪）' : '（未填 Key）'}
-          </span>
-          <span className="text-slate-300">→</span>
-          <span
-            className={[
-              'px-2.5 py-1 rounded-xl border',
-              aiConfig.enableLocalFallback
-                ? 'bg-mastered-light text-mastered-dark border-mastered/40'
-                : 'bg-unverified-light text-slate-400 border-slate-200',
-            ].join(' ')}
-          >
-            3. 本地兜底 {aiConfig.enableLocalFallback ? '（开启）' : '（关闭）'}
-          </span>
-        </div>
-
-        <span className="inline-flex items-center gap-1 text-xs font-extrabold text-brand-dark shrink-0">
-          去配置
-          <ChevronRight className="w-4 h-4" />
-        </span>
-      </button>
-
-      {/* 主体布局：左侧微信智能体桥接 + 网页多入口，右侧待整理队列 */}
+      {/* 主体布局：左侧多端收集与快捷入口，右侧待整理队列 */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-7 space-y-5">
           <WeChatAgentBridgeCard />

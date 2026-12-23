@@ -20,7 +20,6 @@ import { useAppStore } from '../../store/useAppStore';
 import {
   ackWeChatEndpoint,
   getActiveCloudToken,
-  hasCloudGeminiProxy,
   organizeInboxBatch,
 } from '../../services/aiEngine';
 import type { InboxItem } from '../../types/schema';
@@ -65,7 +64,7 @@ export function InboxQueuePanel() {
   const userProfile = useAppStore((s) => s.userProfile);
   const knowledgeNodes = useAppStore((s) => s.knowledgeNodes);
   const aiConfig = useAppStore((s) => s.aiConfig);
-  const cloudGeminiConfigured = useAppStore((s) => s.cloudGeminiConfigured);
+  const authToken = useAppStore((s) => s.authToken);
   const commitOrganizedResults = useAppStore((s) => s.commitOrganizedResults);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -78,17 +77,6 @@ export function InboxQueuePanel() {
   const toggleAuditExpand = (idx: number) => {
     setExpandedAuditKeys((prev) => ({ ...prev, [idx]: !prev[idx] }));
   };
-
-  const activeEngineLabel =
-    aiConfig.gemini.enabled && aiConfig.gemini.apiKey.trim()
-      ? `Gemini（${aiConfig.gemini.model}）`
-      : hasCloudGeminiProxy(aiConfig)
-        ? `Gemini（${aiConfig.gemini.model} · 云端代理）`
-        : aiConfig.gemini.enabled && cloudGeminiConfigured
-          ? `Gemini（云端已配 · 输入口令解锁）`
-          : aiConfig.openai.enabled && aiConfig.openai.apiKey.trim()
-            ? `OpenAI（${aiConfig.openai.model}）`
-            : '本地离线智能引擎';
 
   const handleOrganizeAll = async () => {
     if (inboxItems.length === 0) return;
@@ -108,7 +96,7 @@ export function InboxQueuePanel() {
         aiConfig,
       );
       commitOrganizedResults(result.mistakes, result.reflections, processedIds);
-      const activeToken = getActiveCloudToken(aiConfig);
+      const activeToken = authToken || getActiveCloudToken(aiConfig);
       if (aiConfig.syncEndpointUrl.trim() && activeToken && cloudIds.length > 0) {
         void ackWeChatEndpoint(
           aiConfig.syncEndpointUrl,
@@ -241,8 +229,8 @@ export function InboxQueuePanel() {
 
         {/* 触发 AI 批量整理主按钮 */}
         <div className="pt-2 border-t-2 border-card-border space-y-2">
-          <div className="text-[11px] font-bold text-slate-500 text-center">
-            当前首选引擎：<strong className="text-brand-dark">{activeEngineLabel}</strong>
+          <div className="text-[11px] font-bold text-slate-400 text-center">
+            智能批改、二次校验与错题归档已就绪
           </div>
           <TactileButton
             variant="success"
@@ -276,10 +264,7 @@ export function InboxQueuePanel() {
                 本轮 AI 批量整理战报
               </h3>
               <p className="text-[11px] font-bold text-slate-500 mt-0.5">
-                实际使用：{lastReport.modelName}
-                {lastReport.engineUsed === 'local'
-                  ? '（填入 Gemini Key 可开启真多模态识别）'
-                  : ''}
+                已完成识别、自动批改与知识归类
               </p>
             </div>
           </div>

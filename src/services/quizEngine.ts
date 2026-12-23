@@ -13,6 +13,11 @@ import type {
 } from '../types/schema';
 import { getStageByGrade } from '../types/schema';
 import { QUIZ_BANK, buildSupplementalMathQuestion } from '../data/quizBank';
+import {
+  getActiveCloudToken,
+  getWorkerGeminiProxyUrl,
+  normalizeGeminiModel,
+} from './aiEngine';
 
 export interface QuizGenerateParams {
   targetGrade: Grade;
@@ -237,26 +242,44 @@ export async function generateQuizQuestions(
   const prompt = buildQuizPrompt(params, ctx);
   const reasons: string[] = [];
 
-  // 优先级 1：Google AI Studio (Gemini)
-  if (aiConfig.gemini.enabled && aiConfig.gemini.apiKey.trim()) {
+  // 优先级 1：Google AI Studio (Gemini — 支持本地 Key 或 Cloudflare Worker 云端代理)
+  const proxyUrl = getWorkerGeminiProxyUrl(aiConfig.syncEndpointUrl);
+  const activeToken = getActiveCloudToken(aiConfig);
+  const hasLocalGemini = aiConfig.gemini.enabled && Boolean(aiConfig.gemini.apiKey.trim());
+  const hasCloudGemini = aiConfig.gemini.enabled && Boolean(proxyUrl && activeToken);
+
+  if (hasLocalGemini || hasCloudGemini) {
     try {
-      const baseUrl = normalizeBaseUrl(
-        aiConfig.gemini.baseUrl,
-        'https://generativelanguage.googleapis.com/v1beta',
-      );
-      const model = aiConfig.gemini.model.trim() || 'gemini-3.5-flash-lite';
-      const endpoint = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(aiConfig.gemini.apiKey.trim())}`;
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig: {
-            temperature: 0.4,
-            responseMimeType: 'application/json',
+      const model = normalizeGeminiModel(aiConfig.gemini.model);
+      const requestBody = {
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: 0.4,
+          responseMimeType: 'application/json',
+        },
+      };
+      let res: Response;
+      if (hasLocalGemini) {
+        const baseUrl = normalizeBaseUrl(
+          aiConfig.gemini.baseUrl,
+          'https://generativelanguage.googleapis.com/v1beta',
+        );
+        const endpoint = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(aiConfig.gemini.apiKey.trim())}`;
+        res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(requestBody),
+        });
+      } else {
+        res = await fetch(proxyUrl!, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${activeToken}`,
           },
-        }),
-      });
+          body: JSON.stringify({ model, body: requestBody }),
+        });
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as {
         candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
@@ -268,7 +291,7 @@ export async function generateQuizQuestions(
       if (Array.isArray(parsed.questions) && parsed.questions.length > 0) {
         return {
           engineUsed: 'gemini',
-          modelName: model,
+          modelName: hasLocalGemini ? model : `${model}（云端）`,
           questions: hydrateQuizQuestions(parsed.questions, params, ctx.knowledgeNodes),
         };
       }

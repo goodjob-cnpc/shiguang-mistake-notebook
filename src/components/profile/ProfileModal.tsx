@@ -23,7 +23,6 @@ export function ProfileModal() {
   const updateProfile = useAppStore((s) => s.updateProfile);
   const resetDemoData = useAppStore((s) => s.resetDemoData);
   const clearBusinessData = useAppStore((s) => s.clearBusinessData);
-  const loadDemoData = useAppStore((s) => s.loadDemoData);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [name, setName] = useState(userProfile.name);
@@ -132,7 +131,7 @@ export function ProfileModal() {
                 探险家个人档案
               </h2>
               <p className="text-xs font-semibold text-slate-500 mt-0.5">
-                修改后持久化至本地，自动联动首页时间轴与 A4 打印卷头
+                修改后自动同步至你的云端账号，联动首页时间轴与各模块数据
               </p>
             </div>
           </div>
@@ -392,13 +391,6 @@ export function ProfileModal() {
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   清空全部学习数据
-                </button>
-                <button
-                  type="button"
-                  onClick={loadDemoData}
-                  className="text-[11px] font-bold text-slate-300 hover:text-brand-dark transition cursor-pointer py-1.5"
-                >
-                  载入演示示例
                 </button>
               </div>
             )}

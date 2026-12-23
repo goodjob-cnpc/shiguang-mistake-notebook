@@ -7,3 +7,9 @@ compatibility_flags = ["nodejs_compat"]
 [[kv_namespaces]]
 binding = "INBOX_KV"
 id = "82af129f4a684142882c86412d62c033"
+
+# 多用户与数据隔离 D1 数据库（非敏感资源 ID）
+[[d1_databases]]
+binding = "DB"
+database_name = "shiguang-db"
+database_id = "51f0e8c7-74c0-4c47-b604-076fb36f937e"

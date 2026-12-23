@@ -12,12 +12,29 @@ import {
   type FeishuEventPayload,
 } from './feishu.ts';
 import {
+  countUsers,
+  createUserWithWorkspace,
+  deleteUserInboxItems,
+  findUserById,
+  findUserByUsername,
+  getUserWorkspace,
+  insertUserInboxItems,
+  readUserInbox,
+  saveUserWorkspace,
+  type D1DatabaseLike,
+  type KnowledgeOverrideEntry,
+} from './db.ts';
+import {
   getClientIp,
   getCorsHeaders,
+  hashPassword,
   isForbiddenBrowserOrigin,
   signSessionToken,
+  signUserSessionToken,
   timingSafeEqualStr,
+  verifyPassword,
   verifySessionToken,
+  verifyUserSessionToken,
 } from './security.ts';
 
 interface KVNamespaceLike {
@@ -31,6 +48,7 @@ interface ExecutionContextLike {
 
 export interface Env {
   INBOX_KV: KVNamespaceLike;
+  DB?: D1DatabaseLike;
   WECOM_CORP_ID?: string;
   WECOM_AGENT_ID?: string;
   WECOM_TOKEN?: string;
@@ -42,6 +60,8 @@ export interface Env {
   FEISHU_CHAT_ID?: string;
   GEMINI_API_KEY?: string;
   GEMINI_DAILY_LIMIT?: string;
+  GEMINI_USER_DAILY_LIMIT?: string;
+  INVITE_CODE?: string;
   APP_PASSCODE?: string;
   SESSION_SECRET?: string;
   SYNC_TOKEN?: string;
@@ -69,6 +89,18 @@ const MAX_ATTACHMENT_BYTES = 4_000_000;
 const LOGIN_MAX_ATTEMPTS = 5;
 const LOGIN_LOCKOUT_MS = 15 * 60 * 1000;
 const DEFAULT_GEMINI_DAILY_LIMIT = 100;
+const DEFAULT_GEMINI_USER_DAILY_LIMIT = 60;
+const USERNAME_RE = /^[a-zA-Z0-9_-]{3,24}$/;
+
+function getInviteCode(env: Env): string {
+  return env.INVITE_CODE?.trim() || env.APP_PASSCODE?.trim() || '';
+}
+
+function getStageForGrade(grade: string): string {
+  if (grade === '初一' || grade === '初二' || grade === '初三') return '初中';
+  if (grade === '高一' || grade === '高二' || grade === '高三') return '高中';
+  return '小学';
+}
 
 function jsonResponse(request: Request, body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -100,19 +132,41 @@ function getSessionSecret(env: Env): string {
 async function verifyApiAuth(
   request: Request,
   env: Env,
-): Promise<{ ok: boolean; expiresAt?: number }> {
+): Promise<{
+  ok: boolean;
+  userId?: string;
+  username?: string;
+  role?: 'owner' | 'member';
+  expiresAt?: number;
+}> {
   const token = extractRequestToken(request);
   if (!token) return { ok: false };
 
-  // 1. 短期 HMAC-SHA256 签名会话（sgs1.*）
   const sessionSecret = getSessionSecret(env);
+
+  // 1. V2.0 多用户 HMAC-SHA256 会话（sgs2.*）
+  if (token.startsWith('sgs2.') && sessionSecret) {
+    const check = await verifyUserSessionToken(token, sessionSecret);
+    if (check.valid && check.userId && check.username) {
+      return {
+        ok: true,
+        userId: check.userId,
+        username: check.username,
+        role: check.role ?? 'member',
+        expiresAt: check.expiresAt,
+      };
+    }
+    return { ok: false };
+  }
+
+  // 2. 兼容旧版单用户口令会话（sgs1.*）
   if (token.startsWith('sgs1.') && sessionSecret) {
     const check = await verifySessionToken(token, sessionSecret);
     if (check.valid) return { ok: true, expiresAt: check.expiresAt };
     return { ok: false };
   }
 
-  // 2. 服务端自动化脚本/快捷指令兼容（仅允许请求头传入轮换后的 SYNC_TOKEN，禁止 URL ?token=）
+  // 3. 服务端自动化脚本/快捷指令兼容（仅允许请求头传入轮换后的 SYNC_TOKEN，禁止 URL ?token=）
   const expectedSync = env.SYNC_TOKEN?.trim();
   if (expectedSync && timingSafeEqualStr(token, expectedSync)) {
     return { ok: true };
@@ -356,9 +410,11 @@ export default {
       return resJson({
         ok: true,
         service: 'shiguang-wechat-bridge',
-        authMode: 'passcode+session',
+        authMode: 'multi-user+d1',
         feishuMode: 'pull+webhook',
         configured: {
+          database: Boolean(env.DB),
+          inviteCode: Boolean(getInviteCode(env)),
           passcode: Boolean(env.APP_PASSCODE),
           sessionSecret: Boolean(env.SESSION_SECRET),
           syncToken: Boolean(env.SYNC_TOKEN),
@@ -369,11 +425,147 @@ export default {
       });
     }
 
-    // 1.1 口令登录获取 7 天 HMAC 签名会话（POST /api/auth/login，含 IP 防爆破锁定）
-    if (pathname === '/api/auth/login' && request.method === 'POST') {
-      if (!env.APP_PASSCODE?.trim()) {
-        return resJson({ error: '服务端尚未配置访问口令 APP_PASSCODE' }, 400);
+    // 1.05 多用户邀请码注册（POST /api/auth/register）
+    if (pathname === '/api/auth/register' && request.method === 'POST') {
+      if (!env.DB) {
+        return resJson({ error: '服务端尚未绑定 D1 数据库' }, 500);
       }
+      const expectedInvite = getInviteCode(env);
+      if (!expectedInvite) {
+        return resJson({ error: '服务端尚未配置邀请码 INVITE_CODE' }, 500);
+      }
+
+      const ip = getClientIp(request);
+      const rlKey = `rl_reg_${ip}`;
+      const now = Date.now();
+      const existingRl = await readRateLimit(env, rlKey);
+      if (existingRl && now < existingRl.resetAt && existingRl.count >= LOGIN_MAX_ATTEMPTS) {
+        const retryAfterSec = Math.ceil((existingRl.resetAt - now) / 1000);
+        return resJson(
+          { error: `尝试次数过多，请 ${Math.ceil(retryAfterSec / 60)} 分钟后再试` },
+          429,
+        );
+      }
+
+      let body: {
+        username?: string;
+        password?: string;
+        inviteCode?: string;
+        name?: string;
+        nickname?: string;
+        currentGrade?: string;
+        gender?: string;
+        school?: string;
+        motto?: string;
+      } = {};
+      try {
+        body = (await request.json()) as typeof body;
+      } catch {
+        return resJson({ error: '请求格式错误' }, 400);
+      }
+
+      const inviteCode = typeof body.inviteCode === 'string' ? body.inviteCode.trim() : '';
+      if (!inviteCode || !timingSafeEqualStr(inviteCode, expectedInvite)) {
+        const nextCount = existingRl && now < existingRl.resetAt ? existingRl.count + 1 : 1;
+        const resetAt =
+          existingRl && now < existingRl.resetAt ? existingRl.resetAt : now + LOGIN_LOCKOUT_MS;
+        await env.INBOX_KV.put(rlKey, JSON.stringify({ count: nextCount, resetAt }));
+        return resJson(
+          {
+            error: '邀请码不正确',
+            remainingAttempts: Math.max(0, LOGIN_MAX_ATTEMPTS - nextCount),
+          },
+          403,
+        );
+      }
+
+      const rawUsername = typeof body.username === 'string' ? body.username.trim() : '';
+      if (!USERNAME_RE.test(rawUsername)) {
+        return resJson(
+          { error: '账号需为 3~24 位字母、数字、下划线或连字符' },
+          400,
+        );
+      }
+      const username = rawUsername.toLowerCase();
+      const password = typeof body.password === 'string' ? body.password : '';
+      if (password.length < 6) {
+        return resJson({ error: '密码长度至少为 6 位' }, 400);
+      }
+
+      const exists = await findUserByUsername(env.DB, username);
+      if (exists) {
+        return resJson({ error: '该账号已被注册，请直接登录或更换账号名' }, 409);
+      }
+
+      const existingCount = await countUsers(env.DB);
+      const role: 'owner' | 'member' = existingCount === 0 ? 'owner' : 'member';
+      const feishuChatId = role === 'owner' ? env.FEISHU_CHAT_ID?.trim() || '*' : null;
+
+      const userId = `u_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+      const name = (typeof body.name === 'string' ? body.name.trim() : '') || username;
+      const nickname = (typeof body.nickname === 'string' ? body.nickname.trim() : '') || '小探险家';
+      const currentGrade =
+        (typeof body.currentGrade === 'string' ? body.currentGrade.trim() : '') || '五年级';
+      const gender =
+        body.gender === 'girl' || body.gender === 'secret' ? body.gender : 'boy';
+      const school = (typeof body.school === 'string' ? body.school.trim() : '') || '未填写学校';
+      const motto =
+        (typeof body.motto === 'string' ? body.motto.trim() : '') ||
+        '画图审题不着急，步步稳赢！';
+
+      const { hash, salt } = await hashPassword(password);
+      const profile = {
+        id: userId,
+        name,
+        nickname,
+        gender,
+        school,
+        currentGrade,
+        stage: getStageForGrade(currentGrade),
+        motto,
+        advancedTopics: [],
+        stars: 0,
+      };
+
+      const created = await createUserWithWorkspace(env.DB, {
+        id: userId,
+        username,
+        passwordHash: hash,
+        passwordSalt: salt,
+        role,
+        displayName: name,
+        feishuChatId,
+        profile,
+      });
+
+      if (existingRl) {
+        await env.INBOX_KV.put(rlKey, JSON.stringify({ count: 0, resetAt: 0 }));
+      }
+
+      const { token: sessionToken, expiresAt } = await signUserSessionToken(
+        getSessionSecret(env),
+        { id: created.id, username: created.username, role: created.role },
+      );
+
+      return resJson(
+        {
+          ok: true,
+          sessionToken,
+          expiresAt,
+          user: {
+            id: created.id,
+            username: created.username,
+            role: created.role,
+            displayName: created.display_name,
+            wechatBound: Boolean(created.wechat_openid),
+          },
+        },
+        201,
+      );
+    }
+
+    // 1.1 登录获取 7 天 HMAC 签名会话（支持 V2 多用户 username+password，兼容旧版 passcode）
+    if (pathname === '/api/auth/login' && request.method === 'POST') {
       const ip = getClientIp(request);
       const rlKey = `rl_login_${ip}`;
       const now = Date.now();
@@ -386,13 +578,65 @@ export default {
         );
       }
 
-      let passcode = '';
+      let body: { username?: string; password?: string; passcode?: string } = {};
       try {
-        const body = (await request.json()) as { passcode?: string };
-        passcode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
+        body = (await request.json()) as typeof body;
       } catch {
         return resJson({ error: '请求格式错误' }, 400);
       }
+
+      // 分支 A：V2.0 多用户账号密码登录
+      if (typeof body.username === 'string' && body.username.trim()) {
+        if (!env.DB) {
+          return resJson({ error: '服务端尚未绑定 D1 数据库' }, 500);
+        }
+        const username = body.username.trim().toLowerCase();
+        const password = typeof body.password === 'string' ? body.password : '';
+        const userRow = await findUserByUsername(env.DB, username);
+        const passOk = userRow
+          ? await verifyPassword(password, userRow.password_hash, userRow.password_salt)
+          : false;
+
+        if (!userRow || !passOk) {
+          const nextCount = existing && now < existing.resetAt ? existing.count + 1 : 1;
+          const resetAt =
+            existing && now < existing.resetAt ? existing.resetAt : now + LOGIN_LOCKOUT_MS;
+          await env.INBOX_KV.put(rlKey, JSON.stringify({ count: nextCount, resetAt }));
+          return resJson(
+            {
+              error: '账号或密码不正确',
+              remainingAttempts: Math.max(0, LOGIN_MAX_ATTEMPTS - nextCount),
+            },
+            401,
+          );
+        }
+
+        if (existing) {
+          await env.INBOX_KV.put(rlKey, JSON.stringify({ count: 0, resetAt: 0 }));
+        }
+        const { token: sessionToken, expiresAt } = await signUserSessionToken(
+          getSessionSecret(env),
+          { id: userRow.id, username: userRow.username, role: userRow.role },
+        );
+        return resJson({
+          ok: true,
+          sessionToken,
+          expiresAt,
+          user: {
+            id: userRow.id,
+            username: userRow.username,
+            role: userRow.role,
+            displayName: userRow.display_name,
+            wechatBound: Boolean(userRow.wechat_openid),
+          },
+        });
+      }
+
+      // 分支 B：兼容旧版单用户口令登录（保留向后兼容）
+      if (!env.APP_PASSCODE?.trim()) {
+        return resJson({ error: '请输入账号和密码登录' }, 400);
+      }
+      const passcode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
 
       if (!passcode || !timingSafeEqualStr(passcode, env.APP_PASSCODE.trim())) {
         const nextCount = existing && now < existing.resetAt ? existing.count + 1 : 1;
@@ -421,10 +665,89 @@ export default {
       if (!auth.ok) {
         return resJson({ error: 'Unauthorized' }, 401);
       }
-      return resJson({ ok: true, expiresAt: auth.expiresAt });
+      return resJson({ ok: true, expiresAt: auth.expiresAt, userId: auth.userId });
     }
 
-    // 1.3 受保护的 Gemini 多模态代理接口（POST /api/gemini，密钥仅存 Worker Secrets + 每日防盗刷限流）
+    // 1.16 获取当前登录用户信息（GET /api/auth/me）
+    if (pathname === '/api/auth/me' && request.method === 'GET') {
+      const auth = await verifyApiAuth(request, env);
+      if (!auth.ok || !auth.userId) {
+        return resJson({ error: 'Unauthorized' }, 401);
+      }
+      if (!env.DB) {
+        return resJson({ error: 'Database not configured' }, 500);
+      }
+      const userRow = await findUserById(env.DB, auth.userId);
+      if (!userRow) {
+        return resJson({ error: 'User not found' }, 404);
+      }
+      return resJson({
+        ok: true,
+        expiresAt: auth.expiresAt,
+        user: {
+          id: userRow.id,
+          username: userRow.username,
+          role: userRow.role,
+          displayName: userRow.display_name,
+          wechatBound: Boolean(userRow.wechat_openid),
+        },
+      });
+    }
+
+    // 1.2 读取当前用户独立云端工作区（GET /api/workspace）
+    if (pathname === '/api/workspace' && request.method === 'GET') {
+      const auth = await verifyApiAuth(request, env);
+      if (!auth.ok || !auth.userId) {
+        return resJson({ error: 'Unauthorized' }, 401);
+      }
+      if (!env.DB) {
+        return resJson({ error: 'Database not configured' }, 500);
+      }
+      const ws = await getUserWorkspace(env.DB, auth.userId);
+      if (!ws) {
+        return resJson({ error: 'Workspace not found' }, 404);
+      }
+      return resJson({ ok: true, workspace: ws });
+    }
+
+    // 1.25 保存当前用户独立云端工作区（PUT /api/workspace）
+    if (pathname === '/api/workspace' && request.method === 'PUT') {
+      const auth = await verifyApiAuth(request, env);
+      if (!auth.ok || !auth.userId) {
+        return resJson({ error: 'Unauthorized' }, 401);
+      }
+      if (!env.DB) {
+        return resJson({ error: 'Database not configured' }, 500);
+      }
+      try {
+        const body = (await request.json()) as {
+          profile?: Record<string, unknown>;
+          mistakes?: Array<Record<string, unknown> & { id?: string; createdAt?: string }>;
+          reflections?: Array<Record<string, unknown>>;
+          quizRecords?: Array<Record<string, unknown>>;
+          knowledgeNodeOverrides?: Record<string, KnowledgeOverrideEntry>;
+          selectedPrintMistakeIds?: string[];
+        };
+        const saved = await saveUserWorkspace(env.DB, auth.userId, {
+          profile: body.profile ?? {},
+          mistakes: Array.isArray(body.mistakes) ? body.mistakes : [],
+          reflections: Array.isArray(body.reflections) ? body.reflections : [],
+          quizRecords: Array.isArray(body.quizRecords) ? body.quizRecords : [],
+          knowledgeNodeOverrides:
+            body.knowledgeNodeOverrides && typeof body.knowledgeNodeOverrides === 'object'
+              ? body.knowledgeNodeOverrides
+              : {},
+          selectedPrintMistakeIds: Array.isArray(body.selectedPrintMistakeIds)
+            ? body.selectedPrintMistakeIds
+            : [],
+        });
+        return resJson({ ok: true, ...saved });
+      } catch {
+        return resJson({ error: 'Invalid workspace payload' }, 400);
+      }
+    }
+
+    // 1.3 受保护的 Gemini 多模态代理接口（POST /api/gemini，密钥仅存 Worker Secrets + 单用户 & 全局双重限流）
     if (pathname === '/api/gemini' && request.method === 'POST') {
       const auth = await verifyApiAuth(request, env);
       if (!auth.ok) {
@@ -448,6 +771,27 @@ export default {
           429,
         );
       }
+
+      if (auth.userId) {
+        const userQuotaKey = `rl_gemini_u_${auth.userId}_${today}`;
+        const userLimit = Math.max(
+          1,
+          Number(env.GEMINI_USER_DAILY_LIMIT) || DEFAULT_GEMINI_USER_DAILY_LIMIT,
+        );
+        const userQuota = await readRateLimit(env, userQuotaKey);
+        const userUsed = userQuota ? userQuota.count : 0;
+        if (userUsed >= userLimit) {
+          return resJson(
+            { error: `你的账号今日 AI 使用次数已达上限（${userLimit} 次），请明天再试` },
+            429,
+          );
+        }
+        await env.INBOX_KV.put(
+          userQuotaKey,
+          JSON.stringify({ count: userUsed + 1, resetAt: Date.now() + 24 * 3600 * 1000 }),
+        );
+      }
+
       await env.INBOX_KV.put(
         quotaKey,
         JSON.stringify({ count: usedCount + 1, resetAt: Date.now() + 24 * 3600 * 1000 }),
@@ -619,13 +963,16 @@ export default {
       }
     }
 
-    // 4. 网页端拉取收集箱（GET /api/inbox，自动触发飞书收集群主动拉取）
+    // 4. 网页端拉取收集箱（GET /api/inbox，按用户隔离；仅 owner / 绑定群账号触发飞书拉取）
     if (pathname === '/api/inbox' && request.method === 'GET') {
       const auth = await verifyApiAuth(request, env);
       if (!auth.ok) {
         return resJson({ error: 'Unauthorized' }, 401);
       }
-      let items = await readInbox(env);
+      const useD1Inbox = Boolean(env.DB && auth.userId);
+      let items: StoredInboxItem[] = useD1Inbox
+        ? await readUserInbox(env.DB!, auth.userId!)
+        : await readInbox(env);
       let feishuSync: {
         enabled: boolean;
         chatsCount: number;
@@ -637,8 +984,15 @@ export default {
         pulledCount: 0,
       };
 
+      // 多用户隔离：仅当用户是 owner 或显式绑定了 feishu_chat_id 时才拉取飞书群消息
+      let canPullFeishu = true;
+      if (useD1Inbox) {
+        const userRow = await findUserById(env.DB!, auth.userId!);
+        canPullFeishu = Boolean(userRow && (userRow.role === 'owner' || userRow.feishu_chat_id));
+      }
+
       const skipFeishu = url.searchParams.get('skipFeishu') === '1';
-      if (!skipFeishu && env.FEISHU_APP_ID && env.FEISHU_APP_SECRET) {
+      if (!skipFeishu && canPullFeishu && env.FEISHU_APP_ID && env.FEISHU_APP_SECRET) {
         const syncedIds = await readSyncedFeishuIds(env);
         const syncedSet = new Set(syncedIds);
         const pullResult = await pullFeishuGroupMessages(
@@ -654,11 +1008,16 @@ export default {
         };
 
         if (pullResult.items.length > 0) {
-          const existingIds = new Set(items.map((i) => i.id));
-          const uniqueNew = pullResult.items.filter((i) => !existingIds.has(i.id));
-          if (uniqueNew.length > 0) {
-            items = [...uniqueNew, ...items];
-            await writeInbox(env, items);
+          if (useD1Inbox) {
+            await insertUserInboxItems(env.DB!, auth.userId!, pullResult.items);
+            items = await readUserInbox(env.DB!, auth.userId!);
+          } else {
+            const existingIds = new Set(items.map((i) => i.id));
+            const uniqueNew = pullResult.items.filter((i) => !existingIds.has(i.id));
+            if (uniqueNew.length > 0) {
+              items = [...uniqueNew, ...items];
+              await writeInbox(env, items);
+            }
           }
         }
         if (pullResult.newSyncedIds.length > 0) {
@@ -845,6 +1204,12 @@ export default {
           return resJson({ error: 'Empty payload: provide content or image' }, 400);
         }
 
+        if (env.DB && auth.userId) {
+          const added = await insertUserInboxItems(env.DB, auth.userId, incoming);
+          const allAfter = await readUserInbox(env.DB, auth.userId);
+          return resJson({ ok: true, added, total: allAfter.length });
+        }
+
         const current = await readInbox(env);
         const existingIds = new Set(current.map((i) => i.id));
         const uniqueNew = incoming.filter((i) => !existingIds.has(i.id));
@@ -864,7 +1229,13 @@ export default {
       }
       try {
         const payload = (await request.json()) as { ids?: string[] };
-        const ackSet = new Set(Array.isArray(payload.ids) ? payload.ids : []);
+        const ids = Array.isArray(payload.ids) ? payload.ids.map((id) => String(id)) : [];
+        if (env.DB && auth.userId) {
+          const removed = await deleteUserInboxItems(env.DB, auth.userId, ids);
+          const rest = await readUserInbox(env.DB, auth.userId);
+          return resJson({ ok: true, removed, remaining: rest.length });
+        }
+        const ackSet = new Set(ids);
         const current = await readInbox(env);
         const remaining = current.filter((item) => !ackSet.has(item.id));
         await writeInbox(env, remaining);

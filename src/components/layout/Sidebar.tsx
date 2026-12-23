@@ -7,13 +7,14 @@ import {
   Star,
   Pencil,
   School,
-  Settings,
+  LogOut,
+  Cloud,
+  Loader2,
   X,
   type LucideIcon,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { formatGradeDisplay, type NavTab } from '../../types/schema';
-import { hasCloudGeminiProxy } from '../../services/aiEngine';
 import { XiaoSiFox } from '../mascot/XiaoSiFox';
 import { AvatarBadge } from '../mascot/AvatarBadge';
 
@@ -38,25 +39,21 @@ export function Sidebar() {
   const activeTab = useAppStore((s) => s.activeTab);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
   const openProfileModal = useAppStore((s) => s.openProfileModal);
-  const openAISettings = useAppStore((s) => s.openAISettings);
-  const aiConfig = useAppStore((s) => s.aiConfig);
-  const cloudGeminiConfigured = useAppStore((s) => s.cloudGeminiConfigured);
+  const authUser = useAppStore((s) => s.authUser);
+  const cloudSyncStatus = useAppStore((s) => s.cloudSyncStatus);
+  const logoutAccount = useAppStore((s) => s.logoutAccount);
   const isMobileDrawerOpen = useAppStore((s) => s.isMobileDrawerOpen);
   const setMobileDrawerOpen = useAppStore((s) => s.setMobileDrawerOpen);
   const mistakes = useAppStore((s) => s.mistakes);
   const inboxItems = useAppStore((s) => s.inboxItems);
 
   const pendingMistakeCount = mistakes.filter((m) => m.status === 'pending').length;
-  const activeEngineTag =
-    aiConfig.gemini.enabled && aiConfig.gemini.apiKey.trim()
-      ? { label: 'Gemini 优先', cls: 'bg-brand-light text-brand-dark' }
-      : hasCloudGeminiProxy(aiConfig)
-        ? { label: 'Gemini 云端', cls: 'bg-brand-light text-brand-dark' }
-        : aiConfig.gemini.enabled && cloudGeminiConfigured
-          ? { label: 'Gemini 待解锁', cls: 'bg-pending-light text-pending-dark' }
-          : aiConfig.openai.enabled && aiConfig.openai.apiKey.trim()
-            ? { label: 'OpenAI 优先', cls: 'bg-pending-light text-pending-dark' }
-            : { label: '本地兜底', cls: 'bg-mastered-light text-mastered-dark' };
+  const syncBadge =
+    cloudSyncStatus === 'syncing'
+      ? { label: '同步中...', cls: 'bg-brand-light text-brand-dark' }
+      : cloudSyncStatus === 'error'
+        ? { label: '待重试', cls: 'bg-pending-light text-pending-dark' }
+        : { label: '云端已同步', cls: 'bg-mastered-light text-mastered-dark' };
 
   const renderBadge = (type?: NavItemConfig['badgeType']) => {
     if (type === 'mistakes') {
@@ -227,26 +224,36 @@ export function Sidebar() {
           </nav>
         </div>
 
-        {/* 底部 AI 设置入口 + 学习宣言气泡 */}
+        {/* 底部账号云同步卡片 + 学习宣言气泡 */}
         <div className="p-3 space-y-2.5">
-          <button
-            type="button"
-            onClick={openAISettings}
-            className="w-full min-h-[42px] px-3 py-2 rounded-2xl bg-canvas border-2 border-card-border hover:border-brand/40 flex items-center justify-between gap-2 transition cursor-pointer"
-          >
-            <span className="inline-flex items-center gap-2 text-xs font-extrabold text-slate-700">
-              <Settings className="w-4 h-4 text-slate-500" />
-              AI 引擎设置
-            </span>
-            <span
-              className={[
-                'text-[10px] font-black px-2 py-0.5 rounded-lg',
-                activeEngineTag.cls,
-              ].join(' ')}
+          <div className="w-full p-2.5 rounded-2xl bg-canvas border-2 border-card-border space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-black text-slate-700 truncate">
+                {cloudSyncStatus === 'syncing' ? (
+                  <Loader2 className="w-3.5 h-3.5 text-brand animate-spin shrink-0" />
+                ) : (
+                  <Cloud className="w-3.5 h-3.5 text-mastered shrink-0" />
+                )}
+                <span className="truncate">@{authUser?.username ?? 'guest'}</span>
+              </span>
+              <span
+                className={[
+                  'text-[10px] font-black px-2 py-0.5 rounded-lg shrink-0',
+                  syncBadge.cls,
+                ].join(' ')}
+              >
+                {syncBadge.label}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => logoutAccount()}
+              className="w-full min-h-[34px] px-2.5 rounded-xl bg-white border border-card-border hover:border-danger/40 hover:text-danger text-[11px] font-extrabold text-slate-600 inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
             >
-              {activeEngineTag.label}
-            </span>
-          </button>
+              <LogOut className="w-3.5 h-3.5" />
+              切换账号 / 退出
+            </button>
+          </div>
 
           <div className="p-3.5 rounded-3xl bg-brand-light/70 border-2 border-brand/20">
             <div className="flex items-center gap-2 mb-1">
