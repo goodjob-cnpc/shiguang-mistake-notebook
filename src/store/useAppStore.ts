@@ -1108,7 +1108,7 @@ export const useAppStore = create<AppState>()(
         const legacyToken = state.aiConfig.webhookToken?.trim() ?? '';
         const patch: Partial<AIConfig> = {};
         const rawSyncUrl = state.aiConfig.syncEndpointUrl?.trim() ?? '';
-        if (!rawSyncUrl || rawSyncUrl.includes('.workers.dev')) {
+        if (!rawSyncUrl || rawSyncUrl.includes('shiguang-notebook.netlify.app')) {
           patch.syncEndpointUrl = DEFAULT_SYNC_ENDPOINT_URL;
         }
         const curModel = state.aiConfig.gemini?.model?.trim() ?? '';
