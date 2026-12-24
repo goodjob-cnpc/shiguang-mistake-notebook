@@ -2312,3 +2312,252 @@ test('Worker multi-group Feishu isolation: per-user pull, per-chat dedup, webhoo
     globalThis.fetch = originalFetch;
   }
 });
+
+test('Worker weekly report Feishu push enforces auth, strict per-user chat binding, daily quota, and ignores app sender webhooks', async () => {
+  const kvStore = new Map();
+  const mockDb = createMockD1();
+  const pending = [];
+  const env = {
+    INBOX_KV: {
+      get: async (k) => kvStore.get(k) ?? null,
+      put: async (k, v) => {
+        kvStore.set(k, v);
+      },
+    },
+    DB: mockDb,
+    INVITE_CODE: 'SG-REPORT-INVITE-999',
+    SESSION_SECRET: 'weekly_report_push_secret',
+    FEISHU_APP_ID: 'cli_report_test',
+    FEISHU_APP_SECRET: 'sec_report_test',
+    FEISHU_VERIFICATION_TOKEN: 'fs_report_verify_tok',
+  };
+  const ctx = { waitUntil: (p) => pending.push(p) };
+
+  const registerUser = async (username, name, ip) => {
+    const r = await worker.fetch(
+      new Request('https://example.com/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip },
+        body: JSON.stringify({
+          username,
+          password: 'ReportStrong123!',
+          inviteCode: 'SG-REPORT-INVITE-999',
+          name,
+          currentGrade: '六年级',
+        }),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(r.status, 201);
+    return r.json();
+  };
+
+  const owner = await registerUser('owner_rp', '甲同学', '40.0.0.1');
+  const memberBound = await registerUser('member_rp', '乙同学', '40.0.0.2');
+  const memberUnbound = await registerUser('unbound_rp', '丙同学', '40.0.0.3');
+
+  // Bind distinct groups for owner and memberBound
+  for (const [uname, cid] of [
+    ['owner_rp', 'oc_owner_rp_grp'],
+    ['member_rp', 'oc_member_rp_grp'],
+  ]) {
+    const bindRes = await worker.fetch(
+      new Request('https://example.com/api/admin/users/feishu-chat', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${owner.sessionToken}`,
+        },
+        body: JSON.stringify({ targetUsername: uname, feishuChatId: cid }),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(bindRes.status, 200);
+  }
+
+  // 1. /api/auth/login & /api/auth/me expose feishuBound boolean without leaking chat_id
+  const loginRes = await worker.fetch(
+    new Request('https://example.com/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '40.0.0.10' },
+      body: JSON.stringify({ username: 'member_rp', password: 'ReportStrong123!' }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(loginRes.status, 200);
+  const loginJson = await loginRes.json();
+  assert.equal(loginJson.user.feishuBound, true);
+  assert.equal(JSON.stringify(loginJson).includes('oc_member_rp_grp'), false);
+
+  const unboundMeRes = await worker.fetch(
+    new Request('https://example.com/api/auth/me', {
+      headers: { Authorization: `Bearer ${memberUnbound.sessionToken}` },
+    }),
+    env,
+    ctx,
+  );
+  const unboundMeJson = await unboundMeRes.json();
+  assert.equal(unboundMeJson.user.feishuBound, false);
+
+  const sentMessages = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    if (u.includes('/auth/v3/tenant_access_token/internal')) {
+      return new Response(
+        JSON.stringify({ code: 0, tenant_access_token: 't_mock_report' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (u.includes('/im/v1/messages?receive_id_type=chat_id')) {
+      const payload = JSON.parse(String(init.body || '{}'));
+      sentMessages.push(payload);
+      return new Response(
+        JSON.stringify({ code: 0, data: { message_id: `om_sent_${sentMessages.length}` } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    throw new Error(`Unexpected fetch: ${u}`);
+  };
+
+  try {
+    // 2. Unauthenticated rejected (401)
+    let res = await worker.fetch(
+      new Request('https://example.com/api/report/weekly/push-feishu', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'T', text: 'B' }),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(res.status, 401);
+
+    // 3. Unbound account rejected (400) with zero outbound Feishu calls
+    res = await worker.fetch(
+      new Request('https://example.com/api/report/weekly/push-feishu', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${memberUnbound.sessionToken}`,
+        },
+        body: JSON.stringify({ title: '周报', text: '内容' }),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(res.status, 400);
+    assert.equal(sentMessages.length, 0);
+
+    // 4. Empty text rejected (400)
+    res = await worker.fetch(
+      new Request('https://example.com/api/report/weekly/push-feishu', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${memberBound.sessionToken}`,
+        },
+        body: JSON.stringify({ title: '周报', text: '   ' }),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(res.status, 400);
+
+    // 5. Spoofed chatId in body is ignored — strictly routed to bound group only
+    res = await worker.fetch(
+      new Request('https://example.com/api/report/weekly/push-feishu', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${memberBound.sessionToken}`,
+        },
+        body: JSON.stringify({
+          chatId: 'oc_owner_rp_grp',
+          title: '拾光家长周报 · 乙同学',
+          text: '第一行\n第二行',
+        }),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(res.status, 200);
+    const pushJson = await res.json();
+    assert.equal(pushJson.ok, true);
+    assert.equal(JSON.stringify(pushJson).includes('oc_member_rp_grp'), false);
+    assert.equal(sentMessages.length, 1);
+    assert.equal(sentMessages[0].receive_id, 'oc_member_rp_grp');
+    assert.equal(sentMessages[0].msg_type, 'post');
+
+    // 6. Per-user daily limit: 4 more succeed (total 5), 6th returns 429
+    for (let i = 0; i < 4; i += 1) {
+      res = await worker.fetch(
+        new Request('https://example.com/api/report/weekly/push-feishu', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${memberBound.sessionToken}`,
+          },
+          body: JSON.stringify({ text: `推送 ${i + 2}` }),
+        }),
+        env,
+        ctx,
+      );
+      assert.equal(res.status, 200);
+    }
+    res = await worker.fetch(
+      new Request('https://example.com/api/report/weekly/push-feishu', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${memberBound.sessionToken}`,
+        },
+        body: JSON.stringify({ text: '第6次超出' }),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(res.status, 429);
+    assert.equal(sentMessages.length, 5);
+
+    // 7. Webhook ignores messages sent by app (bot) so pushed reports never echo back into inbox
+    res = await worker.fetch(
+      new Request('https://example.com/feishu/webhook', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          header: { event_type: 'im.message.receive_v1', token: 'fs_report_verify_tok' },
+          event: {
+            sender: { sender_type: 'app' },
+            message: {
+              message_id: 'om_bot_echo_1',
+              chat_id: 'oc_member_rp_grp',
+              message_type: 'text',
+              content: JSON.stringify({ text: '拾光家长周报回流测试' }),
+            },
+          },
+        }),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(res.status, 200);
+    await Promise.all(pending);
+
+    const inboxAfter = await (
+      await worker.fetch(
+        new Request('https://example.com/api/inbox?skipFeishu=1', {
+          headers: { Authorization: `Bearer ${memberBound.sessionToken}` },
+        }),
+        env,
+        ctx,
+      )
+    ).json();
+    assert.equal(inboxAfter.items.length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

@@ -76,6 +76,7 @@ export interface AuthUser {
   role: 'owner' | 'member';
   displayName: string;
   wechatBound?: boolean;
+  feishuBound?: boolean;
 }
 
 export interface UserProfile {

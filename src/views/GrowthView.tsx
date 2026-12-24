@@ -5,6 +5,7 @@ import { XiaoSiFox } from '../components/mascot/XiaoSiFox';
 import { TactileButton } from '../components/ui/TactileButton';
 import { GrowthTimeline } from '../components/growth/GrowthTimeline';
 import { TodayReviewCard } from '../components/growth/TodayReviewCard';
+import { WeeklyReportCard } from '../components/growth/WeeklyReportCard';
 import { StatsOverview } from '../components/growth/StatsOverview';
 import { GradeSubjectMatrix } from '../components/growth/GradeSubjectMatrix';
 import { KnowledgeMap } from '../components/growth/KnowledgeMap';
@@ -53,6 +54,9 @@ export function GrowthView() {
 
       {/* 0. 今日待复习清单（1/3/7/15天核销间隔队列） */}
       <TodayReviewCard />
+
+      {/* 0.5 家长周报与专属飞书群推送 */}
+      <WeeklyReportCard />
 
       {/* 1. 全学段横向成长时间轴 + 阶段成长小报 */}
       <GrowthTimeline />

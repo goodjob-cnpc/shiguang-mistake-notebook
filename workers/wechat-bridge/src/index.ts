@@ -9,6 +9,7 @@ import {
   parseFeishuMessageEvent,
   pullFeishuGroupMessages,
   replyFeishuMessage,
+  sendFeishuChatMessage,
   type FeishuEventPayload,
 } from './feishu.ts';
 import {
@@ -626,6 +627,11 @@ export default {
             role: created.role,
             displayName: created.display_name,
             wechatBound: Boolean(created.wechat_openid),
+            feishuBound: Boolean(
+              created.feishu_chat_id &&
+                created.feishu_chat_id.trim() !== '' &&
+                created.feishu_chat_id.trim() !== '*',
+            ),
           },
         },
         201,
@@ -694,6 +700,11 @@ export default {
             role: userRow.role,
             displayName: userRow.display_name,
             wechatBound: Boolean(userRow.wechat_openid),
+            feishuBound: Boolean(
+              userRow.feishu_chat_id &&
+                userRow.feishu_chat_id.trim() !== '' &&
+                userRow.feishu_chat_id.trim() !== '*',
+            ),
           },
         });
       }
@@ -750,6 +761,11 @@ export default {
           role: userRow.role,
           displayName: userRow.display_name,
           wechatBound: Boolean(userRow.wechat_openid),
+          feishuBound: Boolean(
+            userRow.feishu_chat_id &&
+              userRow.feishu_chat_id.trim() !== '' &&
+              userRow.feishu_chat_id.trim() !== '*',
+          ),
         },
       });
     }
@@ -1122,6 +1138,62 @@ export default {
           'Cache-Control': 'no-store',
           ...getCorsHeaders(request),
         },
+      });
+    }
+
+    // 1.28 推送家长周报至当前登录学生绑定的专属飞书群（POST /api/report/weekly/push-feishu）
+    if (pathname === '/api/report/weekly/push-feishu' && request.method === 'POST') {
+      const auth = await verifyApiAuth(request, env);
+      if (!auth.ok || !auth.userId) {
+        return resJson({ error: 'Unauthorized' }, 401);
+      }
+      if (!env.DB) {
+        return resJson({ error: '服务端尚未绑定 D1 数据库' }, 500);
+      }
+      const userRow = await findUserById(env.DB, auth.userId);
+      const chatId = userRow?.feishu_chat_id?.trim() ?? '';
+      if (!chatId || chatId === '*') {
+        return resJson(
+          { error: '当前账号尚未绑定专属飞书收集群，请联系主账号绑定后再推送' },
+          400,
+        );
+      }
+      if (!env.FEISHU_APP_ID || !env.FEISHU_APP_SECRET) {
+        return resJson({ error: '服务端尚未配置飞书机器人凭证' }, 400);
+      }
+
+      let body: { title?: string; text?: string } = {};
+      try {
+        body = (await request.json()) as typeof body;
+      } catch {
+        return resJson({ error: '请求格式错误' }, 400);
+      }
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      if (!text || text.length > 4000) {
+        return resJson({ error: '周报正文不能为空且需在 4000 字以内' }, 400);
+      }
+      const title = typeof body.title === 'string' ? body.title.trim().slice(0, 120) : '';
+
+      const rlKey = `rl_weekly_push_${auth.userId}_${getTodayDateString()}`;
+      const rl = await consumeAuthRateLimit(env, rlKey, 5, 24 * 3600 * 1000);
+      if (!rl.allowed) {
+        return resJson(
+          { error: '今日家长周报推送次数已达上限（5 次），请明天再试' },
+          429,
+        );
+      }
+
+      const result = await sendFeishuChatMessage(env, chatId, {
+        title: title || undefined,
+        text,
+      });
+      if (!result.ok) {
+        return resJson({ ok: false, error: result.error ?? '飞书推送失败' }, 502);
+      }
+      return resJson({
+        ok: true,
+        messageId: result.messageId ?? '',
+        sentAt: Date.now(),
       });
     }
 

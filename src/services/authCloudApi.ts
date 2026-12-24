@@ -351,6 +351,34 @@ export async function exportMyBackup(
   };
 }
 
+export async function pushWeeklyReportToFeishu(
+  token: string,
+  payload: { title: string; text: string },
+): Promise<{ messageId: string; sentAt: number }> {
+  const res = await fetch(`${getApiOrigin()}/api/report/weekly/push-feishu`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      title: payload.title,
+      text: payload.text,
+    }),
+  });
+  if (!res.ok) {
+    if (res.status === 401) {
+      throw new Error('401 登录已过期，请重新登录');
+    }
+    throw new Error(await parseErrorMessage(res, '推送家长周报失败'));
+  }
+  const data = (await res.json()) as { messageId?: string; sentAt?: number };
+  return {
+    messageId: data.messageId ?? '',
+    sentAt: data.sentAt ?? Date.now(),
+  };
+}
+
 export async function exportAllUsersBackup(token: string): Promise<BackupDownloadResult> {
   const res = await fetch(`${getApiOrigin()}/api/admin/backup/export`, {
     method: 'GET',

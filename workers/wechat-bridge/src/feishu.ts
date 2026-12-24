@@ -184,6 +184,112 @@ export async function replyFeishuMessage(
   }
 }
 
+export interface FeishuSendResult {
+  ok: boolean;
+  messageId?: string;
+  code?: number;
+  error?: string;
+}
+
+const FEISHU_CHAT_ID_RE = /^oc_[a-zA-Z0-9_-]{4,120}$/;
+
+export async function sendFeishuChatMessage(
+  env: FeishuEnv,
+  chatId: string,
+  params: { title?: string; text: string },
+): Promise<FeishuSendResult> {
+  const safeChatId = chatId.trim();
+  if (!FEISHU_CHAT_ID_RE.test(safeChatId)) {
+    return { ok: false, error: '无效的飞书群绑定标识' };
+  }
+  const text = params.text.trim();
+  if (!text) {
+    return { ok: false, error: '推送内容不能为空' };
+  }
+  const tokenRes = await getTenantAccessTokenWithError(env);
+  if (!tokenRes.token) {
+    return { ok: false, error: tokenRes.error ?? '无法获取飞书访问凭证' };
+  }
+  const title = params.title?.trim() ?? '';
+  const body = title
+    ? {
+        receive_id: safeChatId,
+        msg_type: 'post',
+        content: JSON.stringify({
+          zh_cn: {
+            title,
+            content: text.split('\n').map((line) => [{ tag: 'text', text: line || ' ' }]),
+          },
+        }),
+      }
+    : {
+        receive_id: safeChatId,
+        msg_type: 'text',
+        content: JSON.stringify({ text }),
+      };
+
+  try {
+    const res = await fetch(
+      'https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tokenRes.token}`,
+        },
+        body: JSON.stringify(body),
+      },
+    );
+    const data = (await res.json().catch(() => ({}))) as {
+      code?: number;
+      msg?: string;
+      data?: { message_id?: string };
+    };
+    if (!res.ok) {
+      if (
+        data.code === 99991672 ||
+        (typeof data.msg === 'string' && /permission|scope|privilege|无权限|权限不足/i.test(data.msg))
+      ) {
+        return {
+          ok: false,
+          code: data.code,
+          error:
+            '飞书应用缺少发送群消息权限（im:message:send_as_bot），请在飞书开放平台开通并发布版本后重试',
+        };
+      }
+      return {
+        ok: false,
+        code: data.code,
+        error: `飞书推送失败（HTTP ${res.status}${data.msg ? `: ${data.msg}` : ''}）`,
+      };
+    }
+    if (data.code === 0) {
+      return { ok: true, messageId: data.data?.message_id ?? '' };
+    }
+    if (
+      data.code === 99991672 ||
+      (typeof data.msg === 'string' && /permission|scope|privilege|无权限|权限不足/i.test(data.msg))
+    ) {
+      return {
+        ok: false,
+        code: data.code,
+        error:
+          '飞书应用缺少发送群消息权限（im:message:send_as_bot），请在飞书开放平台开通并发布版本后重试',
+      };
+    }
+    return {
+      ok: false,
+      code: data.code,
+      error: `飞书推送失败（code ${data.code ?? 'unknown'}: ${data.msg ?? '未知错误'}）`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `无法连接飞书接口：${err instanceof Error ? err.message : '网络异常'}`,
+    };
+  }
+}
+
 export interface FeishuEventPayload {
   type?: string;
   challenge?: string;
@@ -193,6 +299,9 @@ export interface FeishuEventPayload {
     token?: string;
   };
   event?: {
+    sender?: {
+      sender_type?: string;
+    };
     message?: {
       message_id?: string;
       message_type?: string;
@@ -210,6 +319,9 @@ export async function parseFeishuMessageEvent(
   const msg = payload.event?.message;
   const messageId = msg?.message_id ?? '';
   const chatId = msg?.chat_id?.trim() ?? '';
+  if (payload.event?.sender?.sender_type === 'app') {
+    return { item: null, messageId, chatId };
+  }
   const messageType = (msg?.message_type ?? '').toLowerCase();
   if (!messageId || !msg?.content) return { item: null, messageId, chatId };
 

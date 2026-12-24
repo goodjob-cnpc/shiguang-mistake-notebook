@@ -151,4 +151,32 @@
     page-break-before: always;
     break-before: page;
   }
+
+  /* 家长周报独立打印：仅在弹窗打印时生效，不干扰 A4 错题卷打印 */
+  body.printing-weekly-report #root {
+    display: none !important;
+  }
+
+  body.printing-weekly-report #weekly-report-print-root {
+    display: block !important;
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+    max-height: none !important;
+  }
+
+  body.printing-weekly-report #weekly-report-print-panel {
+    display: block !important;
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    max-width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
 }
