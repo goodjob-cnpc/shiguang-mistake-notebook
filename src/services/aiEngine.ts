@@ -480,11 +480,28 @@ function extractGeminiText(data: {
 
 export type OrganizeResult = OrganizeReport;
 
-export const DEFAULT_SYNC_ENDPOINT_URL =
+const LEGACY_WORKER_SYNC_ENDPOINT_URL =
   'https://shiguang-wechat-bridge.wechat-bridge.workers.dev/api/inbox';
 
+export const DEFAULT_SYNC_ENDPOINT_URL =
+  'https://shiguang-notebook.netlify.app/api/inbox';
+
 export function resolveSyncEndpointUrl(url?: string): string {
-  return url?.trim() || DEFAULT_SYNC_ENDPOINT_URL;
+  const cleaned = url?.trim() ?? '';
+  const isLegacyWorker =
+    !cleaned ||
+    cleaned === LEGACY_WORKER_SYNC_ENDPOINT_URL ||
+    cleaned.includes('.workers.dev');
+  if (isLegacyWorker) {
+    if (
+      typeof window !== 'undefined' &&
+      window.location?.hostname?.endsWith('.netlify.app')
+    ) {
+      return `${window.location.origin}/api/inbox`;
+    }
+    return DEFAULT_SYNC_ENDPOINT_URL;
+  }
+  return cleaned;
 }
 
 export function getWorkerGeminiProxyUrl(syncEndpointUrl: string): string | null {

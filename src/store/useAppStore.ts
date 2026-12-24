@@ -1107,7 +1107,8 @@ export const useAppStore = create<AppState>()(
         state.setSelectedTimelineGrade(state.userProfile.currentGrade);
         const legacyToken = state.aiConfig.webhookToken?.trim() ?? '';
         const patch: Partial<AIConfig> = {};
-        if (!state.aiConfig.syncEndpointUrl?.trim()) {
+        const rawSyncUrl = state.aiConfig.syncEndpointUrl?.trim() ?? '';
+        if (!rawSyncUrl || rawSyncUrl.includes('.workers.dev')) {
           patch.syncEndpointUrl = DEFAULT_SYNC_ENDPOINT_URL;
         }
         const curModel = state.aiConfig.gemini?.model?.trim() ?? '';

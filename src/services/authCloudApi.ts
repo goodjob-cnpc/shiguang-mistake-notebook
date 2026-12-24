@@ -9,7 +9,7 @@ import type {
   Reflection,
   UserProfile,
 } from '../types/schema';
-import { DEFAULT_SYNC_ENDPOINT_URL } from './aiEngine';
+import { DEFAULT_SYNC_ENDPOINT_URL, resolveSyncEndpointUrl } from './aiEngine';
 
 export interface KnowledgeOverrideEntry {
   status: KnowledgeStatus;
@@ -36,9 +36,32 @@ export interface AuthSessionResponse {
 
 function getApiOrigin(): string {
   try {
-    return new URL(DEFAULT_SYNC_ENDPOINT_URL).origin;
+    return new URL(resolveSyncEndpointUrl(DEFAULT_SYNC_ENDPOINT_URL)).origin;
   } catch {
-    return 'https://shiguang-wechat-bridge.wechat-bridge.workers.dev';
+    return 'https://shiguang-notebook.netlify.app';
+  }
+}
+
+function isNetworkFetchError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const msg = err.message.toLowerCase();
+  return (
+    err.name === 'TypeError' ||
+    msg.includes('failed to fetch') ||
+    msg.includes('load failed') ||
+    msg.includes('networkerror') ||
+    msg.includes('network request failed')
+  );
+}
+
+async function apiFetch(url: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (err) {
+    if (isNetworkFetchError(err)) {
+      throw new Error('无法连接云端服务器，请检查网络连接或刷新页面后重试');
+    }
+    throw err;
   }
 }
 
@@ -62,7 +85,7 @@ export async function loginAccount(
   username: string,
   password: string,
 ): Promise<AuthSessionResponse> {
-  const res = await fetch(`${getApiOrigin()}/api/auth/login`, {
+  const res = await apiFetch(`${getApiOrigin()}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -96,7 +119,7 @@ export async function registerAccount(params: {
   school: string;
   motto?: string;
 }): Promise<AuthSessionResponse> {
-  const res = await fetch(`${getApiOrigin()}/api/auth/register`, {
+  const res = await apiFetch(`${getApiOrigin()}/api/auth/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -127,7 +150,7 @@ export async function registerAccount(params: {
 export async function fetchCurrentUser(
   token: string,
 ): Promise<{ user: AuthUser; expiresAt?: number }> {
-  const res = await fetch(`${getApiOrigin()}/api/auth/me`, {
+  const res = await apiFetch(`${getApiOrigin()}/api/auth/me`, {
     method: 'GET',
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -139,7 +162,7 @@ export async function fetchCurrentUser(
 }
 
 export async function fetchCloudWorkspace(token: string): Promise<CloudWorkspacePayload> {
-  const res = await fetch(`${getApiOrigin()}/api/workspace`, {
+  const res = await apiFetch(`${getApiOrigin()}/api/workspace`, {
     method: 'GET',
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -221,7 +244,7 @@ export async function changeAccountPassword(
   newPassword: string,
   confirmPassword: string,
 ): Promise<{ sessionToken: string; expiresAt: number; message: string }> {
-  const res = await fetch(`${getApiOrigin()}/api/auth/change-password`, {
+  const res = await apiFetch(`${getApiOrigin()}/api/auth/change-password`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -245,7 +268,7 @@ export async function changeAccountPassword(
 }
 
 export async function fetchAdminUsers(token: string): Promise<AdminUserSummary[]> {
-  const res = await fetch(`${getApiOrigin()}/api/admin/users`, {
+  const res = await apiFetch(`${getApiOrigin()}/api/admin/users`, {
     method: 'GET',
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -261,7 +284,7 @@ export async function resetMemberPassword(
   targetUserId: string,
   newPassword: string,
 ): Promise<{ message: string; targetUsername: string }> {
-  const res = await fetch(`${getApiOrigin()}/api/admin/users/reset-password`, {
+  const res = await apiFetch(`${getApiOrigin()}/api/admin/users/reset-password`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -283,7 +306,7 @@ export async function saveCloudWorkspace(
   token: string,
   payload: Omit<CloudWorkspacePayload, 'version' | 'updatedAt'>,
 ): Promise<{ version: number; updatedAt: number }> {
-  const res = await fetch(`${getApiOrigin()}/api/workspace`, {
+  const res = await apiFetch(`${getApiOrigin()}/api/workspace`, {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
@@ -327,7 +350,7 @@ export async function exportMyBackup(
   token: string,
   username: string,
 ): Promise<BackupDownloadResult> {
-  const res = await fetch(`${getApiOrigin()}/api/backup/export`, {
+  const res = await apiFetch(`${getApiOrigin()}/api/backup/export`, {
     method: 'GET',
     headers: { Authorization: `Bearer ${token}` },
   });
@@ -355,7 +378,7 @@ export async function pushWeeklyReportToFeishu(
   token: string,
   payload: { title: string; text: string },
 ): Promise<{ messageId: string; sentAt: number }> {
-  const res = await fetch(`${getApiOrigin()}/api/report/weekly/push-feishu`, {
+  const res = await apiFetch(`${getApiOrigin()}/api/report/weekly/push-feishu`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -380,7 +403,7 @@ export async function pushWeeklyReportToFeishu(
 }
 
 export async function exportAllUsersBackup(token: string): Promise<BackupDownloadResult> {
-  const res = await fetch(`${getApiOrigin()}/api/admin/backup/export`, {
+  const res = await apiFetch(`${getApiOrigin()}/api/admin/backup/export`, {
     method: 'GET',
     headers: { Authorization: `Bearer ${token}` },
   });

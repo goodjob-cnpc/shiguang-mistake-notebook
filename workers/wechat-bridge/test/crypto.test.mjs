@@ -675,6 +675,21 @@ test('Worker enforces CORS allowlist, blocks query ?token=, supports passcode lo
     'https://goodjob-cnpc.github.io',
   );
 
+  // 2b. Netlify proxy domain Origin is also allowed by CORS allowlist
+  res = await worker.fetch(
+    new Request('https://example.com/api/auth/login', {
+      method: 'OPTIONS',
+      headers: { Origin: 'https://shiguang-notebook.netlify.app' },
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(res.status, 204);
+  assert.equal(
+    res.headers.get('Access-Control-Allow-Origin'),
+    'https://shiguang-notebook.netlify.app',
+  );
+
   // 3. Brute-force lockout: 5 failed logins -> 6th returns 429
   for (let i = 0; i < 5; i += 1) {
     res = await worker.fetch(

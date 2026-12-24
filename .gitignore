@@ -6,3 +6,5 @@ dist
 .env
 .env.*
 .wrangler/
+.netlify
+.netlify/
