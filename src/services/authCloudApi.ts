@@ -38,7 +38,7 @@ function getApiOrigin(): string {
   try {
     return new URL(resolveSyncEndpointUrl(DEFAULT_SYNC_ENDPOINT_URL)).origin;
   } catch {
-    return 'https://shiguang-wechat-bridge.wechat-bridge.workers.dev';
+    return 'https://api.51882026.xyz';
   }
 }
 
@@ -59,7 +59,7 @@ async function apiFetch(url: string, init?: RequestInit): Promise<Response> {
     return await fetch(url, init);
   } catch (err) {
     if (isNetworkFetchError(err)) {
-      throw new Error('无法连接云端服务器，请检查网络连接或刷新页面后重试（国内网络直连默认域名可能受限）');
+      throw new Error('无法连接云端服务器，请检查网络连接或刷新页面后重试');
     }
     throw err;
   }

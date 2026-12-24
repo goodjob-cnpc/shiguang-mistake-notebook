@@ -1,2 +1,0 @@
-/api/*  https://shiguang-wechat-bridge.wechat-bridge.workers.dev/api/:splat  200!
-/*      /index.html                                                          200

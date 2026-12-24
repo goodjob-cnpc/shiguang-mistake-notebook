@@ -2,8 +2,9 @@
 
 面向小学生至高中生（支持超前学习）及陪学家长打造的多用户全学段错题复盘与成长记录应用：**平时多端随手收集、按间隔科学复盘核销、全学段沉淀成长里程**。
 
-- **线上访问**：[https://goodjob-cnpc.github.io/shiguang-mistake-notebook/](https://goodjob-cnpc.github.io/shiguang-mistake-notebook/)
-- **国内免代理直连说明**：仓库已内置 `netlify.toml` 与 `public/_redirects` 同域反代配置，待自定义域名绑定或 Netlify 额度恢复后即可直接启用。
+- **线上访问（国内直连主入口 · Cloudflare Pages）**：[https://51882026.xyz/](https://51882026.xyz/)
+- **后端 API 自定义域名**：`https://api.51882026.xyz`
+- **备用入口（GitHub Pages）**：[https://goodjob-cnpc.github.io/shiguang-mistake-notebook/](https://goodjob-cnpc.github.io/shiguang-mistake-notebook/)
 - **前端技术栈**：React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + KaTeX + Zustand + Lucide Icons
 - **云端后端**：Cloudflare Workers + Cloudflare D1（多用户关系数据库）+ Cloudflare KV（每群独立去重）+ 服务端受保护 Gemini 多模态代理
 

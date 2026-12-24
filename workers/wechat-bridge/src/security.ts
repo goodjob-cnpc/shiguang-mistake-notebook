@@ -1,4 +1,6 @@
 export const ALLOWED_ORIGINS = new Set<string>([
+  'https://51882026.xyz',
+  'https://www.51882026.xyz',
   'https://goodjob-cnpc.github.io',
   'https://shiguang-notebook.netlify.app',
   'http://localhost:5173',

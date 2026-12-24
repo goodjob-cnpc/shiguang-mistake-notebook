@@ -480,28 +480,23 @@ function extractGeminiText(data: {
 
 export type OrganizeResult = OrganizeReport;
 
-const UNDEPLOYED_NETLIFY_SYNC_ENDPOINT_URL =
+const LEGACY_NETLIFY_SYNC_ENDPOINT_URL =
   'https://shiguang-notebook.netlify.app/api/inbox';
+const LEGACY_WORKER_SYNC_ENDPOINT_URL =
+  'https://shiguang-wechat-bridge.wechat-bridge.workers.dev/api/inbox';
 
 export const DEFAULT_SYNC_ENDPOINT_URL =
-  'https://shiguang-wechat-bridge.wechat-bridge.workers.dev/api/inbox';
+  'https://api.51882026.xyz/api/inbox';
 
 export function resolveSyncEndpointUrl(url?: string): string {
   const cleaned = url?.trim() ?? '';
-  const isNetlifyHost =
-    typeof window !== 'undefined' &&
-    Boolean(window.location?.hostname?.endsWith('.netlify.app'));
-  const isDefaultOrLegacy =
+  if (
     !cleaned ||
-    cleaned === DEFAULT_SYNC_ENDPOINT_URL ||
-    cleaned === UNDEPLOYED_NETLIFY_SYNC_ENDPOINT_URL ||
+    cleaned === LEGACY_WORKER_SYNC_ENDPOINT_URL ||
+    cleaned === LEGACY_NETLIFY_SYNC_ENDPOINT_URL ||
     cleaned.includes('.workers.dev') ||
-    cleaned.includes('shiguang-notebook.netlify.app');
-
-  if (isNetlifyHost && isDefaultOrLegacy) {
-    return `${window.location.origin}/api/inbox`;
-  }
-  if (!cleaned || cleaned === UNDEPLOYED_NETLIFY_SYNC_ENDPOINT_URL || cleaned.includes('shiguang-notebook.netlify.app')) {
+    cleaned.includes('shiguang-notebook.netlify.app')
+  ) {
     return DEFAULT_SYNC_ENDPOINT_URL;
   }
   return cleaned;
