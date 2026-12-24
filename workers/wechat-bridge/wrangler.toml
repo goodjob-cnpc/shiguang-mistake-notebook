@@ -2,6 +2,7 @@ name = "shiguang-wechat-bridge"
 main = "src/index.ts"
 compatibility_date = "2025-12-01"
 compatibility_flags = ["nodejs_compat"]
+workers_dev = true
 
 # 绑定自定义域名绕开 *.workers.dev 国内干扰（同时保留 workers.dev 兼容既有飞书回调）
 routes = [
