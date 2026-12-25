@@ -15,6 +15,7 @@ import {
   recordMistakeReview,
   restoreClearedMistake,
 } from '../services/reviewQueue';
+import { MAX_SAVED_DICTATION_SHEETS } from '../services/dictationEngine';
 import {
   MAX_SAVED_DIAGNOSTIC_REPORTS,
   MAX_SAVED_QUICK_SHEETS,
@@ -24,6 +25,7 @@ import {
   getStageByGrade,
   type AIConfig,
   type AuthUser,
+  type DictationVerdict,
   type ErrorDimension,
   type Grade,
   type InboxItem,
@@ -37,6 +39,7 @@ import {
   type QuizRecord,
   type Reflection,
   type SprintDiagnosticReport,
+  type SprintDictationSheet,
   type SprintGuide,
   type SprintPointMastery,
   type SprintQuickSheet,
@@ -249,6 +252,17 @@ interface AppState extends PersistedSlice {
     sheetId: string,
     itemId: string,
     rating: 'passed' | 'fuzzy',
+  ) => void;
+  saveSprintDictationSheet: (
+    guideId: string,
+    sheet: SprintDictationSheet,
+  ) => void;
+  deleteSprintDictationSheet: (guideId: string, sheetId: string) => void;
+  updateDictationEntryVerdict: (
+    guideId: string,
+    sheetId: string,
+    entryId: string,
+    patch: { verdict?: DictationVerdict; studentWritten?: string; errorNote?: string },
   ) => void;
   addMistakeFromSprintPractice: (mistake: Mistake) => void;
   addMistakesBatchFromSprint: (mistakes: Mistake[]) => number;
@@ -1220,6 +1234,59 @@ export const useAppStore = create<AppState>()(
                   ...sheet,
                   items: sheet.items.map((item) =>
                     item.id === itemId ? { ...item, selfRating: rating } : item,
+                  ),
+                };
+              }),
+            };
+          }),
+        }));
+      },
+
+      saveSprintDictationSheet: (guideId, sheet) => {
+        const today = getTodayIsoDate();
+        set((state) => ({
+          sprintGuides: state.sprintGuides.map((g) => {
+            if (g.id !== guideId) return g;
+            const existing = g.dictationSheets ?? [];
+            const nextSheets = [
+              sheet,
+              ...existing.filter((s) => s.id !== sheet.id),
+            ].slice(0, MAX_SAVED_DICTATION_SHEETS);
+            return { ...g, updatedAt: today, dictationSheets: nextSheets };
+          }),
+        }));
+      },
+
+      deleteSprintDictationSheet: (guideId, sheetId) => {
+        const today = getTodayIsoDate();
+        set((state) => ({
+          sprintGuides: state.sprintGuides.map((g) => {
+            if (g.id !== guideId) return g;
+            return {
+              ...g,
+              updatedAt: today,
+              dictationSheets: (g.dictationSheets ?? []).filter((s) => s.id !== sheetId),
+            };
+          }),
+        }));
+        get().pushToast('已移除该份听写卷', 'info');
+      },
+
+      updateDictationEntryVerdict: (guideId, sheetId, entryId, patch) => {
+        const today = getTodayIsoDate();
+        set((state) => ({
+          sprintGuides: state.sprintGuides.map((g) => {
+            if (g.id !== guideId) return g;
+            return {
+              ...g,
+              updatedAt: today,
+              dictationSheets: (g.dictationSheets ?? []).map((sheet) => {
+                if (sheet.id !== sheetId) return sheet;
+                return {
+                  ...sheet,
+                  gradedAt: today,
+                  entries: sheet.entries.map((entry) =>
+                    entry.id === entryId ? { ...entry, ...patch } : entry,
                   ),
                 };
               }),

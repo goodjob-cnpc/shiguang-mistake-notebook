@@ -655,19 +655,44 @@ export async function callGeminiJsonText(
   aiConfig: AIConfig,
   timeoutMs = 28000,
 ): Promise<{ text: string; modelName: string }> {
+  return callGeminiMultimodalJson(prompt, [], aiConfig, timeoutMs, 0.35);
+}
+
+/** 通用多模态 JSON 生成 helper（支持最多 4 张图片 + 文本，优先使用云端受保护代理） */
+export async function callGeminiMultimodalJson(
+  prompt: string,
+  imageDataUrls: string[],
+  aiConfig: AIConfig,
+  timeoutMs = 45000,
+  temperature = 0.2,
+): Promise<{ text: string; modelName: string }> {
   const proxyUrl = getWorkerGeminiProxyUrl(aiConfig.syncEndpointUrl);
   const activeToken = getActiveCloudToken(aiConfig);
   const proxy = proxyUrl && activeToken ? { proxyUrl, token: activeToken } : undefined;
   const cfg = aiConfig.gemini;
   const modelName = normalizeGeminiModel(cfg.model);
 
+  const parts: Record<string, unknown>[] = [{ text: prompt }];
+  for (const dataUrl of imageDataUrls.slice(0, 4)) {
+    if (!dataUrl || !dataUrl.startsWith('data:')) continue;
+    const { mimeType, base64 } = extractBase64FromDataUrl(dataUrl);
+    if (base64) {
+      parts.push({
+        inline_data: {
+          mime_type: mimeType,
+          data: base64,
+        },
+      });
+    }
+  }
+
   const controller = new AbortController();
   const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
   try {
     const requestBody = {
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      contents: [{ role: 'user', parts }],
       generationConfig: {
-        temperature: 0.35,
+        temperature,
         responseMimeType: 'application/json',
       },
     };
@@ -706,8 +731,8 @@ export async function callGeminiJsonText(
     const data = (await res.json()) as {
       candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
     };
-    const parts = data.candidates?.[0]?.content?.parts ?? [];
-    const text = parts
+    const outParts = data.candidates?.[0]?.content?.parts ?? [];
+    const text = outParts
       .filter((p) => !p.thought && typeof p.text === 'string')
       .map((p) => p.text ?? '')
       .join('\n')

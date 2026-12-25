@@ -225,4 +225,23 @@
     margin: 0 !important;
     overflow: visible !important;
   }
+
+  /* 字词/单词听写工坊独立黑白省墨打印（含田字格书写区与独立答案页） */
+  body.printing-sprint-dictation #root,
+  body.printing-sprint-dictation #sprint-guide-print-root,
+  body.printing-sprint-dictation #sprint-quicksheet-print-root {
+    display: none !important;
+  }
+
+  body.printing-sprint-dictation #sprint-dictation-print-root {
+    display: block !important;
+    position: static !important;
+    inset: auto !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+  }
 }

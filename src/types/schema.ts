@@ -394,6 +394,41 @@ export interface SprintQuickSheet {
   createdAt: string;
 }
 
+export type DictationMode = 'pinyin_to_word' | 'word_to_pinyin' | 'cn_to_en';
+
+export type DictationVerdict = 'ungraded' | 'correct' | 'wrong' | 'uncertain';
+
+export interface SprintDictationEntry {
+  id: string;
+  unit: string;
+  prompt: string;
+  answer: string;
+  highlightChar?: string;
+  hint?: string;
+  pitfallTip?: string;
+  studentWritten?: string;
+  verdict: DictationVerdict;
+  errorNote?: string;
+}
+
+export interface SprintDictationSheet {
+  id: string;
+  guideId: string;
+  title: string;
+  subject: Subject;
+  grade: Grade;
+  term: SprintTerm;
+  mode: DictationMode;
+  unitLabel: string;
+  round: number;
+  sourceSheetId?: string;
+  entries: SprintDictationEntry[];
+  engineUsed: AIEngineUsed;
+  fallbackReason?: string;
+  createdAt: string;
+  gradedAt?: string;
+}
+
 export interface SprintPracticeQuestion {
   id: string;
   question: string;
@@ -451,6 +486,7 @@ export interface SprintGuide {
   items: SprintKnowledgeItem[];
   diagnosticReports?: SprintDiagnosticReport[];
   quickSheets?: SprintQuickSheet[];
+  dictationSheets?: SprintDictationSheet[];
   engineUsed: AIEngineUsed;
   fallbackReason?: string;
   createdAt: string;

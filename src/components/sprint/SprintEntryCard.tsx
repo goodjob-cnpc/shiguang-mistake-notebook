@@ -28,6 +28,10 @@ export function SprintEntryCard() {
     (acc, g) => acc + (g.quickSheets?.length ?? 0),
     0,
   );
+  const dictationCount = sprintGuides.reduce(
+    (acc, g) => acc + (g.dictationSheets?.length ?? 0),
+    0,
+  );
 
   const openWithSubject = (subj: Subject) => {
     setDefaultSubject(subj);
@@ -55,7 +59,7 @@ export function SprintEntryCard() {
                 </span>
               </div>
               <p className="text-xs font-semibold text-slate-600 mt-0.5">
-                高频考点手册 + 单点 AI 精讲 + 全考点体检（每点 3 题红绿报告）+ 10 分钟单元快刷卷（A4 省墨打印）
+                高频考点手册 + AI 精讲 + 全考点体检（红绿报告）+ 10 分钟快刷卷 + 字词/单词听写工坊（二轮巩固闭环）
               </p>
             </div>
           </div>
@@ -80,6 +84,11 @@ export function SprintEntryCard() {
             {quickSheetCount > 0 && (
               <span className="px-2.5 py-1 rounded-xl bg-pending-light text-pending-dark">
                 快刷卷 {quickSheetCount} 张
+              </span>
+            )}
+            {dictationCount > 0 && (
+              <span className="px-2.5 py-1 rounded-xl bg-mastered-light text-mastered-dark">
+                听写卷 {dictationCount} 份
               </span>
             )}
           </div>

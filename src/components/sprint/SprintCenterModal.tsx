@@ -9,6 +9,7 @@ import {
   GraduationCap,
   HelpCircle,
   Loader2,
+  PenTool,
   Printer,
   Sparkles,
   Trash2,
@@ -39,8 +40,9 @@ import { TactileButton } from '../ui/TactileButton';
 import { TopicDeepDiveDrawer } from './TopicDeepDiveDrawer';
 import { SprintDiagnosticPanel } from './SprintDiagnosticPanel';
 import { SprintQuickSheetPanel } from './SprintQuickSheetPanel';
+import { SprintDictationPanel } from './SprintDictationPanel';
 
-type SprintModalTab = 'guide' | 'diagnostic' | 'quicksheet';
+type SprintModalTab = 'guide' | 'diagnostic' | 'quicksheet' | 'dictation';
 
 interface SprintCenterModalProps {
   open: boolean;
@@ -414,6 +416,24 @@ export function SprintCenterModal({
                       </span>
                     )}
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('dictation')}
+                    className={[
+                      'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-black border-2 cursor-pointer transition',
+                      activeTab === 'dictation'
+                        ? 'bg-mastered text-white border-mastered-dark shadow-xs'
+                        : 'bg-white text-slate-600 border-card-border hover:border-mastered/50',
+                    ].join(' ')}
+                  >
+                    <PenTool className="w-4 h-4" />
+                    字词 / 单词听写工坊
+                    {(activeGuide.dictationSheets?.length ?? 0) > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-white/25 text-[10px]">
+                        {activeGuide.dictationSheets?.length}
+                      </span>
+                    )}
+                  </button>
                 </div>
 
                 {activeTab === 'diagnostic' && (
@@ -427,6 +447,13 @@ export function SprintCenterModal({
                 {activeTab === 'quicksheet' && (
                   <SprintQuickSheetPanel
                     key={`qs_${activeGuide.id}`}
+                    guide={activeGuide}
+                  />
+                )}
+
+                {activeTab === 'dictation' && (
+                  <SprintDictationPanel
+                    key={`dict_${activeGuide.id}`}
                     guide={activeGuide}
                   />
                 )}
