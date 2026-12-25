@@ -324,6 +324,76 @@ export type SprintTerm = '上学期' | '下学期';
 
 export type SprintPointMastery = 'unreviewed' | 'mastered' | 'fuzzy' | 'weak';
 
+export type SprintDiagnosticLight = 'green' | 'yellow' | 'red';
+
+export type SprintDiagnosticTier = '概念辨析' | '典型应用' | '易错陷阱';
+
+export interface SprintDiagnosticQuestion extends SprintPracticeQuestion {
+  topicId: string;
+  topicTitle: string;
+  section: string;
+  tier: SprintDiagnosticTier;
+}
+
+export interface SprintDiagnosticTopicResult {
+  topicId: string;
+  topicTitle: string;
+  section: string;
+  linkedNodeId?: string | null;
+  correctCount: number;
+  totalCount: number;
+  uncertainCount: number;
+  light: SprintDiagnosticLight;
+  mastery: SprintPointMastery;
+}
+
+export interface SprintDiagnosticReport {
+  id: string;
+  guideId: string;
+  createdAt: string;
+  engineUsed: AIEngineUsed;
+  fallbackReason?: string;
+  topicIds: string[];
+  questions: SprintDiagnosticQuestion[];
+  answers: Record<string, string>;
+  uncertainIds: string[];
+  topicResults: SprintDiagnosticTopicResult[];
+  totalQuestions: number;
+  correctCount: number;
+  uncertainCount: number;
+  summary: string;
+}
+
+export type SprintQuickSheetItemType = '口答' | '默写' | '填空' | '选择' | '判断' | '速算';
+
+export interface SprintQuickSheetItem {
+  id: string;
+  type: SprintQuickSheetItemType;
+  prompt: string;
+  options?: string[];
+  answer: string;
+  tip?: string;
+  estMinutes: number;
+  sourceTopicTitle?: string;
+  selfRating?: 'passed' | 'fuzzy';
+}
+
+export interface SprintQuickSheet {
+  id: string;
+  guideId: string;
+  unitLabel: string;
+  title: string;
+  subject: Subject;
+  grade: Grade;
+  term: SprintTerm;
+  excludedEssay: boolean;
+  estimatedMinutes: number;
+  items: SprintQuickSheetItem[];
+  engineUsed: AIEngineUsed;
+  fallbackReason?: string;
+  createdAt: string;
+}
+
 export interface SprintPracticeQuestion {
   id: string;
   question: string;
@@ -379,6 +449,8 @@ export interface SprintGuide {
   overview: string;
   sections: string[];
   items: SprintKnowledgeItem[];
+  diagnosticReports?: SprintDiagnosticReport[];
+  quickSheets?: SprintQuickSheet[];
   engineUsed: AIEngineUsed;
   fallbackReason?: string;
   createdAt: string;

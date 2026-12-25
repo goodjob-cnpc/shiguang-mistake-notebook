@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   BookMarked,
   CheckCircle2,
+  ClipboardCheck,
   Flame,
   GraduationCap,
   HelpCircle,
@@ -12,6 +13,7 @@ import {
   Sparkles,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   ALL_GRADES,
@@ -35,6 +37,10 @@ import {
 import { MathText } from '../ui/MathText';
 import { TactileButton } from '../ui/TactileButton';
 import { TopicDeepDiveDrawer } from './TopicDeepDiveDrawer';
+import { SprintDiagnosticPanel } from './SprintDiagnosticPanel';
+import { SprintQuickSheetPanel } from './SprintQuickSheetPanel';
+
+type SprintModalTab = 'guide' | 'diagnostic' | 'quicksheet';
 
 interface SprintCenterModalProps {
   open: boolean;
@@ -95,6 +101,7 @@ export function SprintCenterModal({
   const [generating, setGenerating] = useState(false);
 
   const [activeGuideId, setActiveGuideId] = useState<string>('');
+  const [activeTab, setActiveTab] = useState<SprintModalTab>('guide');
   const [sectionFilter, setSectionFilter] = useState<string>('全部');
   const [freqFilter, setFreqFilter] = useState<'all' | ExamFrequency>('all');
   const [masteryFilter, setMasteryFilter] = useState<'all' | SprintPointMastery>('all');
@@ -157,6 +164,7 @@ export function SprintCenterModal({
       );
       upsertSprintGuide(guide);
       setActiveGuideId(guide.id);
+      setActiveTab('guide');
       setSectionFilter('全部');
       setFreqFilter('all');
       setMasteryFilter('all');
@@ -355,7 +363,77 @@ export function SprintCenterModal({
               </div>
             ) : (
               <>
-                {/* 手册摘要 & 统计 */}
+                {/* 3-Tab 切换栏（打印隐藏） */}
+                <div className="no-print flex flex-wrap items-center gap-2 border-b border-card-border pb-3">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('guide')}
+                    className={[
+                      'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-black border-2 cursor-pointer transition',
+                      activeTab === 'guide'
+                        ? 'bg-brand text-white border-brand-dark shadow-xs'
+                        : 'bg-white text-slate-600 border-card-border hover:border-brand/40',
+                    ].join(' ')}
+                  >
+                    <BookMarked className="w-4 h-4" />
+                    高频考点手册
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('diagnostic')}
+                    className={[
+                      'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-black border-2 cursor-pointer transition',
+                      activeTab === 'diagnostic'
+                        ? 'bg-advanced text-white border-advanced-dark shadow-xs'
+                        : 'bg-white text-slate-600 border-card-border hover:border-advanced/40',
+                    ].join(' ')}
+                  >
+                    <ClipboardCheck className="w-4 h-4" />
+                    全考点体检（每点 3 题）
+                    {(activeGuide.diagnosticReports?.length ?? 0) > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-white/25 text-[10px]">
+                        {activeGuide.diagnosticReports?.length}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('quicksheet')}
+                    className={[
+                      'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-black border-2 cursor-pointer transition',
+                      activeTab === 'quicksheet'
+                        ? 'bg-pending text-white border-pending-dark shadow-xs'
+                        : 'bg-white text-slate-600 border-card-border hover:border-pending/50',
+                    ].join(' ')}
+                  >
+                    <Zap className="w-4 h-4" />
+                    10 分钟单元快刷卷
+                    {(activeGuide.quickSheets?.length ?? 0) > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-white/25 text-[10px]">
+                        {activeGuide.quickSheets?.length}
+                      </span>
+                    )}
+                  </button>
+                </div>
+
+                {activeTab === 'diagnostic' && (
+                  <SprintDiagnosticPanel
+                    key={`diag_${activeGuide.id}`}
+                    guide={activeGuide}
+                    onOpenDeepDive={(itemId) => setDeepDiveItemId(itemId)}
+                  />
+                )}
+
+                {activeTab === 'quicksheet' && (
+                  <SprintQuickSheetPanel
+                    key={`qs_${activeGuide.id}`}
+                    guide={activeGuide}
+                  />
+                )}
+
+                {activeTab === 'guide' && (
+                  <>
+                    {/* 手册摘要 & 统计 */}
                 <div className="rounded-2xl bg-canvas border border-card-border p-4 space-y-2.5 print-avoid-break">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2 text-[11px] font-black">
@@ -569,6 +647,8 @@ export function SprintCenterModal({
                     </div>
                   )}
                 </div>
+                  </>
+                )}
               </>
             )}
           </div>
@@ -576,10 +656,10 @@ export function SprintCenterModal({
           {/* 底部栏 */}
           <div className="no-print px-5 sm:px-6 py-3 bg-canvas border-t border-card-border flex flex-wrap items-center justify-between gap-2 shrink-0">
             <span className="text-[11px] font-semibold text-slate-500">
-              生成的手册与精讲微课自动按当前账号隔离并同步云端 D1
+              生成的手册、体检报告、快刷卷与精讲微课自动按当前账号隔离并同步云端 D1
             </span>
             <div className="flex items-center gap-2">
-              {activeGuide && (
+              {activeGuide && activeTab === 'guide' && (
                 <TactileButton variant="surface" size="sm" onClick={handlePrint}>
                   <Printer className="w-4 h-4" />
                   <span>打印考点手册</span>

@@ -16,6 +16,11 @@ import {
   restoreClearedMistake,
 } from '../services/reviewQueue';
 import {
+  MAX_SAVED_DIAGNOSTIC_REPORTS,
+  MAX_SAVED_QUICK_SHEETS,
+  matchKnowledgeNodeForSprintItem,
+} from '../services/sprintEngine';
+import {
   getStageByGrade,
   type AIConfig,
   type AuthUser,
@@ -31,8 +36,10 @@ import {
   type OrganizeReport,
   type QuizRecord,
   type Reflection,
+  type SprintDiagnosticReport,
   type SprintGuide,
   type SprintPointMastery,
+  type SprintQuickSheet,
   type SprintTopicDeepDive,
   type Subject,
   type UserProfile,
@@ -232,7 +239,19 @@ interface AppState extends PersistedSlice {
     itemId: string,
     deepDive: SprintTopicDeepDive,
   ) => void;
+  saveSprintDiagnosticReport: (
+    guideId: string,
+    report: SprintDiagnosticReport,
+  ) => void;
+  saveSprintQuickSheet: (guideId: string, sheet: SprintQuickSheet) => void;
+  rateSprintQuickSheetItem: (
+    guideId: string,
+    sheetId: string,
+    itemId: string,
+    rating: 'passed' | 'fuzzy',
+  ) => void;
   addMistakeFromSprintPractice: (mistake: Mistake) => void;
+  addMistakesBatchFromSprint: (mistakes: Mistake[]) => number;
   loadDemoData: () => void;
   resetDemoData: () => void;
 }
@@ -1099,6 +1118,116 @@ export const useAppStore = create<AppState>()(
         }));
       },
 
+      saveSprintDiagnosticReport: (guideId, report) => {
+        const today = getTodayIsoDate();
+        const resultByTopic = new Map(report.topicResults.map((r) => [r.topicId, r]));
+
+        set((state) => {
+          const nodeStatusUpdates = new Map<string, KnowledgeStatus>();
+
+          const sprintGuides = state.sprintGuides.map((g) => {
+            if (g.id !== guideId) return g;
+            const nextItems = g.items.map((item) => {
+              const res = resultByTopic.get(item.id);
+              if (!res) return item;
+              const resolvedNodeId =
+                item.linkedNodeId ??
+                matchKnowledgeNodeForSprintItem(
+                  item.title,
+                  item.section,
+                  g.grade,
+                  g.subject,
+                  state.knowledgeNodes,
+                );
+              if (resolvedNodeId) {
+                nodeStatusUpdates.set(
+                  resolvedNodeId,
+                  res.light === 'green' ? 'mastered' : 'need_work',
+                );
+              }
+              return {
+                ...item,
+                linkedNodeId: resolvedNodeId,
+                mastery: res.mastery,
+              };
+            });
+
+            const existingReports = g.diagnosticReports ?? [];
+            const nextReports = [
+              report,
+              ...existingReports.filter((r) => r.id !== report.id),
+            ].slice(0, MAX_SAVED_DIAGNOSTIC_REPORTS);
+
+            return {
+              ...g,
+              updatedAt: today,
+              items: nextItems,
+              diagnosticReports: nextReports,
+            };
+          });
+
+          const knowledgeNodes =
+            nodeStatusUpdates.size > 0
+              ? state.knowledgeNodes.map((node) => {
+                  const nextStatus = nodeStatusUpdates.get(node.id);
+                  if (!nextStatus) return node;
+                  return {
+                    ...node,
+                    status: nextStatus,
+                    source: 'quiz_verified' as KnowledgeSource,
+                    updatedAt: today,
+                  };
+                })
+              : state.knowledgeNodes;
+
+          return {
+            sprintGuides,
+            knowledgeNodes,
+            userProfile: {
+              ...state.userProfile,
+              stars: state.userProfile.stars + 15,
+            },
+          };
+        });
+      },
+
+      saveSprintQuickSheet: (guideId, sheet) => {
+        const today = getTodayIsoDate();
+        set((state) => ({
+          sprintGuides: state.sprintGuides.map((g) => {
+            if (g.id !== guideId) return g;
+            const existing = g.quickSheets ?? [];
+            const nextSheets = [
+              sheet,
+              ...existing.filter((s) => s.id !== sheet.id && s.unitLabel !== sheet.unitLabel),
+            ].slice(0, MAX_SAVED_QUICK_SHEETS);
+            return { ...g, updatedAt: today, quickSheets: nextSheets };
+          }),
+        }));
+      },
+
+      rateSprintQuickSheetItem: (guideId, sheetId, itemId, rating) => {
+        const today = getTodayIsoDate();
+        set((state) => ({
+          sprintGuides: state.sprintGuides.map((g) => {
+            if (g.id !== guideId) return g;
+            return {
+              ...g,
+              updatedAt: today,
+              quickSheets: (g.quickSheets ?? []).map((sheet) => {
+                if (sheet.id !== sheetId) return sheet;
+                return {
+                  ...sheet,
+                  items: sheet.items.map((item) =>
+                    item.id === itemId ? { ...item, selfRating: rating } : item,
+                  ),
+                };
+              }),
+            };
+          }),
+        }));
+      },
+
       addMistakeFromSprintPractice: (mistake) => {
         const exists = get().mistakes.some(
           (m) => m.questionText === mistake.questionText && m.subject === mistake.subject,
@@ -1114,6 +1243,39 @@ export const useAppStore = create<AppState>()(
             : [mistake.id, ...state.selectedPrintMistakeIds],
         }));
         get().pushToast('已收入错题本并排入第 1 天核销复习队列！', 'success');
+      },
+
+      addMistakesBatchFromSprint: (incoming) => {
+        if (incoming.length === 0) return 0;
+        let addedCount = 0;
+        set((state) => {
+          const existingKeys = new Set(
+            state.mistakes.map((m) => `${m.subject}::${m.questionText}`),
+          );
+          const fresh: Mistake[] = [];
+          for (const m of incoming) {
+            const key = `${m.subject}::${m.questionText}`;
+            if (existingKeys.has(key)) continue;
+            existingKeys.add(key);
+            fresh.push(m);
+          }
+          addedCount = fresh.length;
+          if (fresh.length === 0) return {};
+          const freshIds = fresh.map((m) => m.id);
+          return {
+            mistakes: [...fresh, ...state.mistakes],
+            selectedPrintMistakeIds: [
+              ...freshIds,
+              ...state.selectedPrintMistakeIds.filter((id) => !freshIds.includes(id)),
+            ],
+          };
+        });
+        if (addedCount > 0) {
+          get().pushToast(`已批量收入 ${addedCount} 道题到错题本并排入第 1 天核销队列！`, 'success');
+        } else {
+          get().pushToast('所选题目均已在错题库中', 'info');
+        }
+        return addedCount;
       },
 
       loadDemoData: () => {

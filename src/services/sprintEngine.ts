@@ -5,10 +5,19 @@ import type {
   Grade,
   KnowledgeNode,
   Mistake,
+  SprintDiagnosticLight,
+  SprintDiagnosticQuestion,
+  SprintDiagnosticReport,
+  SprintDiagnosticTier,
+  SprintDiagnosticTopicResult,
   SprintEssayMaterial,
   SprintGuide,
   SprintKnowledgeItem,
+  SprintPointMastery,
   SprintPracticeQuestion,
+  SprintQuickSheet,
+  SprintQuickSheetItem,
+  SprintQuickSheetItemType,
   SprintTerm,
   SprintTopicDeepDive,
   Subject,
@@ -17,6 +26,134 @@ import { formatGradeDisplay, getStageByGrade } from '../types/schema.ts';
 import { createInitialReviewState, getLocalTodayIso } from './reviewQueue.ts';
 
 export const MAX_SPRINT_GUIDES = 12;
+export const MAX_DIAGNOSTIC_TOPICS_PER_RUN = 6;
+export const MAX_SAVED_DIAGNOSTIC_REPORTS = 6;
+export const MAX_SAVED_QUICK_SHEETS = 10;
+export const ALL_UNITS_LABEL = '全册高频 10 分钟速刷';
+
+export const MCQ_CONSISTENCY_RULE = `【选择题答案一致性强制规则】
+1. 尽量使用正向提问；只有考点专门考查否定判断时才使用“不正确/不属于/错误的是”。
+2. 确定 "answer" 前，必须逐项核验 A/B/C/D 四个选项的对错，确保唯一正确且与 "analysis" 的结论完全一致（严禁选项文字与字母张冠李戴）。
+3. 选择题 options 统一写成 "A. ..."、"B. ..."、"C. ..."、"D. ..." 格式，"answer" 只输出单个大写字母 "A" / "B" / "C" / "D"。`;
+
+export function normalizeMcqAnswer(rawAnswer: string, options?: string[]): string {
+  const trimmed = String(rawAnswer ?? '').trim();
+  if (!trimmed) return '';
+  if (!options || options.length === 0) return trimmed;
+
+  // 精确匹配单个大写/小写字母
+  if (/^[A-Da-d]$/.test(trimmed)) return trimmed.toUpperCase();
+
+  // 匹配 "A." / "A、" / "选B" / "答案：C" / "(D)" 等格式
+  const labeled = trimmed.match(/(?:答案|正确选项|应选|故选|选)?\s*[:：]?\s*[（(【\[]?\s*([A-Da-d])\s*[）)】\]]?(?:[\.、。:：\s]|$)/);
+  if (labeled && labeled[1]) {
+    // 防止普通英文单词误匹配：若整串明显是英文词且无标点，再做选项内容匹配
+    if (trimmed.length <= 12 || /答案|正确|选|^[（(【\[]?[A-Da-d][）)】\]]?[\.、:：\s]/.test(trimmed)) {
+      return labeled[1].toUpperCase();
+    }
+  }
+
+  // 若模型返回了选项正文，则回溯到对应选项字母
+  const normRaw = trimmed.replace(/^[A-Da-d][\.、\s:：）)]+/, '').trim().toLowerCase();
+  if (normRaw) {
+    for (const opt of options) {
+      const optMatch = opt.trim().match(/^([A-Da-d])[\.、\s:：）)]+(.*)$/);
+      if (optMatch) {
+        const letter = optMatch[1].toUpperCase();
+        const body = optMatch[2].trim().toLowerCase();
+        if (body && (body === normRaw || opt.trim().toLowerCase() === trimmed.toLowerCase())) {
+          return letter;
+        }
+      }
+    }
+  }
+
+  const head = trimmed.match(/^([A-Da-d])\b/);
+  return head ? head[1].toUpperCase() : trimmed;
+}
+
+export function isSprintAnswerCorrect(
+  question: Pick<SprintPracticeQuestion, 'answer' | 'options'>,
+  picked: string,
+): boolean {
+  const cleanPicked = String(picked ?? '').trim();
+  if (!cleanPicked) return false;
+  const hasOptions = Boolean(question.options && question.options.length > 0);
+  const normAns = normalizeMcqAnswer(question.answer, question.options);
+  if (hasOptions || (/^[A-D]$/.test(normAns) && normAns.length === 1)) {
+    const normPicked = normalizeMcqAnswer(cleanPicked, question.options);
+    return normPicked.toUpperCase() === normAns.toUpperCase();
+  }
+  return cleanPicked.toLowerCase() === String(question.answer ?? '').trim().toLowerCase();
+}
+
+const MATCH_STOP_CHARS = new Set([
+  '的', '与', '和', '及', '或', '在', '中', '上', '下', '第', '一', '二', '三', '四', '五', '六',
+  '章', '节', '单', '元', '高', '频', '中', '低', '考', '点', '基', '础', '常', '见', '专', '题',
+  '综', '合', '应', '用', '概', '念', '辨', '析', '技', '巧', '复', '习', '核', '查', '问',
+]);
+
+function extractCjkChars(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const ch of text) {
+    if (/[\u4e00-\u9fa5]/.test(ch) && !MATCH_STOP_CHARS.has(ch)) {
+      out.add(ch);
+    }
+  }
+  return out;
+}
+
+export function matchKnowledgeNodeForSprintItem(
+  title: string,
+  section: string,
+  grade: Grade,
+  subject: Subject,
+  nodes: KnowledgeNode[],
+): string | null {
+  if (!nodes || nodes.length === 0) return null;
+  const cleanTitle = title.trim();
+  const cleanSection = section.trim();
+  if (!cleanTitle && !cleanSection) return null;
+
+  const candidates = nodes.filter((n) => n.grade === grade && n.subject === subject);
+  if (candidates.length === 0) return null;
+
+  const sourceChars = extractCjkChars(`${cleanTitle}${cleanSection}`);
+  let bestId: string | null = null;
+  let bestScore = 0;
+
+  for (const node of candidates) {
+    const name = node.name.trim();
+    const mod = node.module.trim();
+    let score = 0;
+    if (name && cleanTitle && (cleanTitle === name)) {
+      score = 100;
+    } else if (name && cleanTitle && (cleanTitle.includes(name) || name.includes(cleanTitle))) {
+      score = 60 + Math.min(name.length, cleanTitle.length);
+    } else {
+      const nodeChars = extractCjkChars(name);
+      let overlap = 0;
+      for (const ch of nodeChars) {
+        if (sourceChars.has(ch)) overlap += 1;
+      }
+      const modChars = extractCjkChars(mod);
+      let modOverlap = 0;
+      for (const ch of modChars) {
+        if (sourceChars.has(ch)) modOverlap += 1;
+      }
+      if (overlap >= 2) {
+        score = overlap * 10 + modOverlap * 2;
+      }
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestId = node.id;
+    }
+  }
+
+  return bestScore > 0 ? bestId : null;
+}
 
 export const TEXTBOOK_EDITIONS = [
   '人教版（统编）',
@@ -199,6 +336,8 @@ JSON 格式要求：
     }
   ]
 }
+${MCQ_CONSISTENCY_RULE}
+
 必须恰好返回 3 道由易到难的典型易错题${isEssayTopic ? '，并在 essayMaterials 中给出 6 个万能核心作文素材' : ''}。`;
 }
 
@@ -208,6 +347,7 @@ export function parseSprintGuideJson(
   engineUsed: AIEngineUsed,
   today = getLocalTodayIso(),
   fallbackReason?: string,
+  knowledgeNodes: KnowledgeNode[] = [],
 ): SprintGuide {
   const cleaned = extractJsonObjectText(rawText);
   const parsed = JSON.parse(cleaned) as {
@@ -227,14 +367,22 @@ export function parseSprintGuideJson(
   const items: SprintKnowledgeItem[] = rawItems.slice(0, 20).map((entry, idx) => {
     const section = String(entry.section ?? '').trim() || '核心考点';
     sectionSet.add(section);
+    const title = String(entry.title ?? `考点 ${idx + 1}`).trim();
     const pitfalls = cleanStringList(entry.pitfalls, 3);
     const examTypes = cleanStringList(entry.examTypes, 4);
     const extraLabel = typeof entry.extraLabel === 'string' ? entry.extraLabel.trim() : '';
     const extraContent = typeof entry.extraContent === 'string' ? entry.extraContent.trim() : '';
+    const linkedNodeId = matchKnowledgeNodeForSprintItem(
+      title,
+      section,
+      params.grade,
+      params.subject,
+      knowledgeNodes,
+    );
     return {
       id: `${guideId}_i${idx}`,
       section,
-      title: String(entry.title ?? `考点 ${idx + 1}`).trim(),
+      title,
       frequency: normalizeFrequency(entry.frequency),
       summary: String(entry.summary ?? '请结合课本例题回顾该考点核心定义。').trim(),
       examTypes: examTypes.length > 0 ? examTypes : ['基础选择 / 填空', '综合应用'],
@@ -242,6 +390,7 @@ export function parseSprintGuideJson(
       extraLabel: extraLabel || undefined,
       extraContent: extraContent || undefined,
       mastery: 'unreviewed',
+      linkedNodeId,
     };
   });
 
@@ -287,11 +436,12 @@ export function parseTopicDeepDiveJson(
   const rawQuestions = Array.isArray(parsed.questions) ? parsed.questions : [];
   const questions: SprintPracticeQuestion[] = rawQuestions.slice(0, 3).map((q, idx) => {
     const opts = cleanStringList(q.options, 4);
+    const normalizedOpts = opts.length >= 2 ? opts : undefined;
     return {
       id: `${topicKey}_q${idx + 1}`,
       question: String(q.question ?? `请完成第 ${idx + 1} 道巩固练习题。`).trim(),
-      options: opts.length >= 2 ? opts : undefined,
-      answer: String(q.answer ?? 'A').trim(),
+      options: normalizedOpts,
+      answer: normalizeMcqAnswer(String(q.answer ?? 'A').trim(), normalizedOpts),
       analysis: String(q.analysis ?? '结合考点原理逐步核对条件与结论。').trim(),
       pitfallTip: typeof q.pitfallTip === 'string' ? q.pitfallTip.trim() : undefined,
     };
@@ -596,13 +746,14 @@ export async function generateSprintGuide(
   callJson: (
     prompt: string,
     cfg: AIConfig,
+    timeoutMs?: number,
   ) => Promise<{ text: string; modelName: string }>,
 ): Promise<SprintGuide> {
   const today = getLocalTodayIso();
   try {
     const prompt = buildSprintGuidePrompt(params);
     const { text } = await callJson(prompt, aiConfig);
-    return parseSprintGuideJson(text, params, 'gemini', today);
+    return parseSprintGuideJson(text, params, 'gemini', today, undefined, knowledgeNodes);
   } catch (err) {
     const reason = err instanceof Error ? err.message : 'AI 暂不可用，已切换本地复习框架';
     return buildLocalSprintGuideFallback(params, knowledgeNodes, today, reason);
@@ -616,6 +767,7 @@ export async function generateTopicDeepDive(
   callJson: (
     prompt: string,
     cfg: AIConfig,
+    timeoutMs?: number,
   ) => Promise<{ text: string; modelName: string }>,
 ): Promise<SprintTopicDeepDive> {
   const today = getLocalTodayIso();
@@ -714,5 +866,634 @@ export function getSprintGuideStats(guide: SprintGuide): SprintGuideStats {
     fuzzyCount,
     weakCount,
     unreviewedCount,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 第 2 批：全考点体检（每点 3 题）
+// ---------------------------------------------------------------------------
+
+const DIAGNOSTIC_TIERS: SprintDiagnosticTier[] = ['概念辨析', '典型应用', '易错陷阱'];
+
+function normalizeDiagnosticTier(value: unknown, fallbackIndex: number): SprintDiagnosticTier {
+  const s = String(value ?? '').trim();
+  if (s.includes('概念') || s.includes('基础')) return '概念辨析';
+  if (s.includes('应用') || s.includes('典型')) return '典型应用';
+  if (s.includes('易错') || s.includes('陷阱')) return '易错陷阱';
+  return DIAGNOSTIC_TIERS[fallbackIndex % 3];
+}
+
+export function buildDiagnosticExamPrompt(
+  items: SprintKnowledgeItem[],
+  guide: Pick<SprintGuide, 'grade' | 'term' | 'subject' | 'edition' | 'region'>,
+): string {
+  const scoped = items.slice(0, MAX_DIAGNOSTIC_TOPICS_PER_RUN);
+  const gradeLabel = formatGradeDisplay(guide.grade);
+  const topicLines = scoped
+    .map(
+      (item, idx) =>
+        `${idx + 1}. topicId="${item.id}" | 板块="${item.section}" | 考点="${item.title}" | 摘要="${item.summary}" | 易错点="${item.pitfalls.join('；') || '无'}"`,
+    )
+    .join('\n');
+
+  return `你是一位经验丰富的${gradeLabel}${guide.subject}期末诊断命题老师。请为以下 ${scoped.length} 个考点做「全考点体检」，每个考点严格命制 3 道选择题（按「概念辨析」「典型应用」「易错陷阱」三个梯度），总计恰好 ${scoped.length * 3} 题。
+
+教材与考情：${guide.edition} · ${gradeLabel}${guide.term} · ${guide.region}
+数学/理科公式统一使用 KaTeX $...$ 包裹。
+
+待体检考点清单：
+${topicLines}
+
+${MCQ_CONSISTENCY_RULE}
+
+严格返回纯 JSON（不要 markdown 解释）：
+{
+  "questions": [
+    {
+      "topicId": "必须与上方清单中的 topicId 完全一致",
+      "tier": "概念辨析 | 典型应用 | 易错陷阱",
+      "question": "精炼清晰的题干",
+      "options": ["A. ...", "B. ...", "C. ...", "D. ..."],
+      "answer": "A",
+      "analysis": "简明解析，结论字母必须与 answer 完全一致",
+      "pitfallTip": "本题专测的易错点提示"
+    }
+  ]
+}`;
+}
+
+export function buildLocalDiagnosticFallback(
+  items: SprintKnowledgeItem[],
+  _guide: Pick<SprintGuide, 'grade' | 'term' | 'subject' | 'edition' | 'region'>,
+): SprintDiagnosticQuestion[] {
+  const scoped = items.slice(0, MAX_DIAGNOSTIC_TOPICS_PER_RUN);
+  const out: SprintDiagnosticQuestion[] = [];
+  for (const item of scoped) {
+    const pitfall0 = item.pitfalls[0] ?? '审题漏看限定条件';
+    out.push(
+      {
+        id: `diag_${item.id}_q1`,
+        topicId: item.id,
+        topicTitle: item.title,
+        section: item.section,
+        tier: '概念辨析',
+        question: `【概念辨析】回顾「${item.title}」的核心要点，下面哪种理解更准确？`,
+        options: [
+          `A. 先明确该考点适用条件，结合「${item.summary.slice(0, 28)}」按步骤判断`,
+          'B. 只要背下口诀，不需要看题目具体语境或单位',
+          'C. 遇到相似题直接凭第一直觉选答案',
+          'D. 只看答案不核对解题前提',
+        ],
+        answer: 'A',
+        analysis: '准确把握定义与适用条件是做对基础辨析题的关键。',
+        pitfallTip: pitfall0,
+      },
+      {
+        id: `diag_${item.id}_q2`,
+        topicId: item.id,
+        topicTitle: item.title,
+        section: item.section,
+        tier: '典型应用',
+        question: `【典型应用】考试中遇到「${item.title}」常见题型（${item.examTypes[0] ?? '综合题'}）时，最稳妥的答题顺序是？`,
+        options: [
+          'A. 跳过审题直接算结果/写答案',
+          'B. 圈画题眼与关键词 → 选用对应方法 → 回代检验结果',
+          'C. 不列步骤，想到哪写到哪',
+          'D. 只做前半步就把中间结果当最终答案',
+        ],
+        answer: 'B',
+        analysis: '遵循「圈题眼 → 套方法 → 回代检」三步法能大幅降低典型应用题失分。',
+        pitfallTip: item.pitfalls[1] ?? pitfall0,
+      },
+      {
+        id: `diag_${item.id}_q3`,
+        topicId: item.id,
+        topicTitle: item.title,
+        section: item.section,
+        tier: '易错陷阱',
+        question: `【易错陷阱】针对「${item.title}」，下列哪一项是考场最需要主动防避的失分习惯？`,
+        options: [
+          'A. 核对题目单位和限定条件',
+          'B. 写完检查关键步骤逻辑',
+          `C. ${pitfall0}`,
+          'D. 用逆向思路验证最终结论',
+        ],
+        answer: 'C',
+        analysis: `「${pitfall0}」是该考点最高频的失分陷阱，答完务必单独核查一遍。`,
+        pitfallTip: pitfall0,
+      },
+    );
+  }
+  return out;
+}
+
+export function parseDiagnosticExamJson(
+  rawText: string,
+  items: SprintKnowledgeItem[],
+  guide: Pick<SprintGuide, 'grade' | 'term' | 'subject' | 'edition' | 'region'>,
+): SprintDiagnosticQuestion[] {
+  const scoped = items.slice(0, MAX_DIAGNOSTIC_TOPICS_PER_RUN);
+  const cleaned = extractJsonObjectText(rawText);
+  const parsed = JSON.parse(cleaned) as { questions?: Array<Record<string, unknown>> };
+  const rawQuestions = Array.isArray(parsed.questions) ? parsed.questions : [];
+  if (rawQuestions.length === 0) {
+    throw new Error('AI 未返回体检题目');
+  }
+
+  const byTopic = new Map<string, SprintDiagnosticQuestion[]>();
+  const itemMap = new Map(scoped.map((item) => [item.id, item]));
+  for (const item of scoped) byTopic.set(item.id, []);
+
+  rawQuestions.forEach((raw, idx) => {
+    const rawTopicId = String(raw.topicId ?? '').trim();
+    const matchedItem = itemMap.get(rawTopicId) ?? scoped[Math.floor(idx / 3)];
+    if (!matchedItem) return;
+    const bucket = byTopic.get(matchedItem.id) ?? [];
+    if (bucket.length >= 3) return;
+
+    const opts = cleanStringList(raw.options, 4);
+    const normalizedOpts = opts.length >= 2 ? opts : undefined;
+    bucket.push({
+      id: `diag_${matchedItem.id}_q${bucket.length + 1}`,
+      topicId: matchedItem.id,
+      topicTitle: matchedItem.title,
+      section: matchedItem.section,
+      tier: normalizeDiagnosticTier(raw.tier, bucket.length),
+      question: String(raw.question ?? `请完成关于「${matchedItem.title}」的体检题。`).trim(),
+      options: normalizedOpts,
+      answer: normalizeMcqAnswer(String(raw.answer ?? 'A').trim(), normalizedOpts),
+      analysis: String(raw.analysis ?? '结合考点原理逐项核对。').trim(),
+      pitfallTip: typeof raw.pitfallTip === 'string' && raw.pitfallTip.trim()
+        ? raw.pitfallTip.trim()
+        : matchedItem.pitfalls[0],
+    });
+    byTopic.set(matchedItem.id, bucket);
+  });
+
+  const fallbackAll = buildLocalDiagnosticFallback(scoped, guide);
+  const result: SprintDiagnosticQuestion[] = [];
+  for (const item of scoped) {
+    const bucket = byTopic.get(item.id) ?? [];
+    const fallbackForTopic = fallbackAll.filter((q) => q.topicId === item.id);
+    for (let i = 0; i < 3; i += 1) {
+      if (bucket[i]) {
+        result.push(bucket[i]);
+      } else if (fallbackForTopic[i]) {
+        result.push({ ...fallbackForTopic[i], id: `diag_${item.id}_fb_${i + 1}` });
+      }
+    }
+  }
+  return result;
+}
+
+export async function generateSprintDiagnosticQuestions(
+  items: SprintKnowledgeItem[],
+  guide: SprintGuide,
+  aiConfig: AIConfig,
+  callJson: (
+    prompt: string,
+    cfg: AIConfig,
+    timeoutMs?: number,
+  ) => Promise<{ text: string; modelName: string }>,
+): Promise<{ questions: SprintDiagnosticQuestion[]; engineUsed: AIEngineUsed; fallbackReason?: string }> {
+  const scoped = items.slice(0, MAX_DIAGNOSTIC_TOPICS_PER_RUN);
+  try {
+    const prompt = buildDiagnosticExamPrompt(scoped, guide);
+    const { text } = await callJson(prompt, aiConfig, 45000);
+    const questions = parseDiagnosticExamJson(text, scoped, guide);
+    return { questions, engineUsed: 'gemini' };
+  } catch (err) {
+    const fallbackReason = err instanceof Error ? err.message : 'AI 暂不可用，已切换离线体检题';
+    return {
+      questions: buildLocalDiagnosticFallback(scoped, guide),
+      engineUsed: 'local',
+      fallbackReason,
+    };
+  }
+}
+
+export function evaluateSprintDiagnostic(input: {
+  guideId: string;
+  items: SprintKnowledgeItem[];
+  questions: SprintDiagnosticQuestion[];
+  answers: Record<string, string>;
+  uncertainIds: string[];
+  engineUsed: AIEngineUsed;
+  fallbackReason?: string;
+  today?: string;
+}): SprintDiagnosticReport {
+  const today = input.today ?? getLocalTodayIso();
+  const uncertainSet = new Set(input.uncertainIds);
+  const itemMap = new Map(input.items.map((i) => [i.id, i]));
+  const topicIds = Array.from(new Set(input.questions.map((q) => q.topicId)));
+
+  let totalQuestions = 0;
+  let totalCorrect = 0;
+  let totalUncertain = 0;
+
+  const topicResults: SprintDiagnosticTopicResult[] = topicIds.map((topicId) => {
+    const qs = input.questions.filter((q) => q.topicId === topicId);
+    const item = itemMap.get(topicId);
+    let correctCount = 0;
+    let uncertainCount = 0;
+
+    for (const q of qs) {
+      totalQuestions += 1;
+      const picked = input.answers[q.id] ?? '';
+      if (isSprintAnswerCorrect(q, picked)) {
+        correctCount += 1;
+        totalCorrect += 1;
+      }
+      if (uncertainSet.has(q.id)) {
+        uncertainCount += 1;
+        totalUncertain += 1;
+      }
+    }
+
+    const totalCount = qs.length;
+    let light: SprintDiagnosticLight = 'yellow';
+    let mastery: SprintPointMastery = 'fuzzy';
+
+    if (totalCount > 0 && correctCount === totalCount && uncertainCount === 0) {
+      light = 'green';
+      mastery = 'mastered';
+    } else if (
+      totalCount > 0 &&
+      ((totalCount >= 3 && correctCount <= 1) || correctCount / totalCount < 0.5)
+    ) {
+      light = 'red';
+      mastery = 'weak';
+    }
+
+    return {
+      topicId,
+      topicTitle: item?.title ?? qs[0]?.topicTitle ?? '考点',
+      section: item?.section ?? qs[0]?.section ?? '核心考点',
+      linkedNodeId: item?.linkedNodeId ?? null,
+      correctCount,
+      totalCount,
+      uncertainCount,
+      light,
+      mastery,
+    };
+  });
+
+  const greenCount = topicResults.filter((r) => r.light === 'green').length;
+  const yellowCount = topicResults.filter((r) => r.light === 'yellow').length;
+  const redCount = topicResults.filter((r) => r.light === 'red').length;
+
+  return {
+    id: `sdr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    guideId: input.guideId,
+    createdAt: today,
+    engineUsed: input.engineUsed,
+    fallbackReason: input.fallbackReason,
+    topicIds,
+    questions: input.questions,
+    answers: { ...input.answers },
+    uncertainIds: Array.from(uncertainSet),
+    topicResults,
+    totalQuestions,
+    correctCount: totalCorrect,
+    uncertainCount: totalUncertain,
+    summary: `共体检 ${topicResults.length} 个考点（${totalQuestions} 题），答对 ${totalCorrect} 题：🟢 绿灯过关 ${greenCount} 个 · 🟡 黄灯巩固 ${yellowCount} 个 · 🔴 红灯重点攻克 ${redCount} 个${totalUncertain > 0 ? `（含 ${totalUncertain} 题靠猜/拿不准）` : ''}。`,
+  };
+}
+
+export function convertDiagnosticQuestionToMistake(
+  question: SprintDiagnosticQuestion,
+  guide: Pick<SprintGuide, 'grade' | 'term' | 'subject' | 'title'>,
+  studentWrongAnswer: string,
+  isUncertainCorrect: boolean,
+  linkedNodeId: string | null = null,
+  today = getLocalTodayIso(),
+): Mistake {
+  const stage = getStageByGrade(guide.grade);
+  const optionBlock =
+    question.options && question.options.length > 0 ? `\n${question.options.join('\n')}` : '';
+  const pitfalls = question.pitfallTip ? [question.pitfallTip.trim()] : undefined;
+
+  const wrongText = isUncertainCorrect
+    ? `【猜对/拿不准】${studentWrongAnswer.trim() || `作答：${question.answer}`}`
+    : studentWrongAnswer.trim() || '未作答 / 选错';
+
+  return {
+    id: `m_sd_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    grade: guide.grade,
+    stage,
+    subject: guide.subject,
+    isAdvanced: false,
+    knowledgeNodeId: linkedNodeId,
+    errorDimension: isUncertainCorrect ? '心理' : '方法',
+    errorTag: question.topicTitle.slice(0, 6) || '体检薄弱',
+    source: `全考点体检 · ${guide.term}${guide.subject}`,
+    questionText: `${question.question}${optionBlock}`,
+    wrongAnswer: wrongText,
+    correctAnswer: question.answer,
+    solutionSteps: [question.analysis],
+    mnemonic: isUncertainCorrect
+      ? '猜对的题不算真会，先把思路讲清再过关。'
+      : '先圈题眼辨规则，再套方法回代检验。',
+    pitfalls,
+    variants: [],
+    status: 'pending',
+    createdAt: today,
+    updatedAt: today,
+    reviewState: createInitialReviewState(today, today),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 第 2 批：一单元一张 10 分钟快刷卷
+// ---------------------------------------------------------------------------
+
+export function isChineseEssayTopic(
+  item: Pick<SprintKnowledgeItem, 'section' | 'title'>,
+  subject: Subject,
+): boolean {
+  if (subject !== '语文') return false;
+  return /习作|作文|写作指导|命题方向/.test(`${item.section} ${item.title}`);
+}
+
+export interface QuickSheetUnitOption {
+  id: string;
+  label: string;
+  itemCount: number;
+  excludedEssayCount: number;
+}
+
+export function extractQuickSheetUnits(guide: SprintGuide): QuickSheetUnitOption[] {
+  const excludedEssayCount = guide.items.filter((item) =>
+    isChineseEssayTopic(item, guide.subject),
+  ).length;
+  const nonEssayItems = guide.items.filter((item) => !isChineseEssayTopic(item, guide.subject));
+
+  const units: QuickSheetUnitOption[] = [
+    {
+      id: 'all',
+      label: ALL_UNITS_LABEL,
+      itemCount: nonEssayItems.length,
+      excludedEssayCount,
+    },
+  ];
+
+  const sectionCounts = new Map<string, number>();
+  for (const item of nonEssayItems) {
+    sectionCounts.set(item.section, (sectionCounts.get(item.section) ?? 0) + 1);
+  }
+  for (const [sec, count] of sectionCounts.entries()) {
+    units.push({
+      id: sec,
+      label: sec,
+      itemCount: count,
+      excludedEssayCount: 0,
+    });
+  }
+  return units;
+}
+
+export function filterOutEssayQuickSheetItems(
+  items: SprintQuickSheetItem[],
+  subject: Subject,
+): SprintQuickSheetItem[] {
+  if (subject !== '语文') return items;
+  const essayRe = /写一篇.*(作文|习作)|不少于\s*\d+\s*字|半命题作文|大作文|习作审题/;
+  return items.filter((item) => !essayRe.test(item.prompt));
+}
+
+function normalizeQuickSheetType(value: unknown): SprintQuickSheetItemType {
+  const s = String(value ?? '').trim();
+  if (s.includes('默')) return '默写';
+  if (s.includes('填')) return '填空';
+  if (s.includes('选')) return '选择';
+  if (s.includes('判')) return '判断';
+  if (s.includes('算')) return '速算';
+  return '口答';
+}
+
+export function buildQuickSheetPrompt(
+  guide: Pick<SprintGuide, 'grade' | 'term' | 'subject' | 'edition' | 'region'>,
+  unitLabel: string,
+  scopedItems: SprintKnowledgeItem[],
+): string {
+  const gradeLabel = formatGradeDisplay(guide.grade);
+  const isChinese = guide.subject === '语文';
+  const focusLines = scopedItems
+    .slice(0, 8)
+    .map((item) => `- ${item.title}（${item.pitfalls[0] ?? item.summary.slice(0, 30)}）`)
+    .join('\n');
+
+  return `你是一位擅长高效考前冲刺的${gradeLabel}${guide.subject}老师。请针对「${unitLabel}」出一张「10 分钟快刷卷」（共 8 道短平快题目，总建议用时约 10 分钟，适合家长口答抽查或打印 A4 速刷）。
+
+教材与考情：${guide.edition} · ${gradeLabel}${guide.term} · ${guide.region}
+数学/理科公式统一使用 KaTeX $...$ 包裹。
+${
+  isChinese
+    ? '【重要限制】语文 10 分钟快刷卷绝对禁止出现任何写作文、大作文、半命题作文或“不少于XX字”的习作题！必须聚焦字词、多音字、四字成语、句子/关联词/病句、古诗文默写与阅读一句话答题要素。'
+    : '聚焦核心概念口答、易错速算/判断、高频公式填空与易踩坑辨析。'
+}
+
+重点覆盖考点：
+${focusLines || '- 本单元核心高频考点'}
+
+严格返回纯 JSON（不要 markdown 解释）：
+{
+  "title": "${gradeLabel}${guide.subject} · ${unitLabel} 10 分钟快刷卷",
+  "estimatedMinutes": 10,
+  "items": [
+    {
+      "type": "口答 | 默写 | 填空 | 选择 | 判断 | 速算",
+      "prompt": "精炼题干（10秒~90秒内可答完）",
+      "options": ["A. ...", "B. ...", "C. ...", "D. ..."],
+      "answer": "标准简明答案",
+      "tip": "一句话避坑提醒",
+      "estMinutes": 1,
+      "sourceTopicTitle": "对应考点名"
+    }
+  ]
+}
+注意：只有 type 为 "选择" 时才填 options，其他题型省略 options。恰好输出 8 题。`;
+}
+
+export function buildLocalQuickSheetFallback(
+  guide: SprintGuide,
+  unitLabel: string,
+  today = getLocalTodayIso(),
+  fallbackReason?: string,
+): SprintQuickSheet {
+  const excludedEssay = guide.subject === '语文';
+  const nonEssayItems = guide.items.filter((i) => !isChineseEssayTopic(i, guide.subject));
+  const scoped =
+    unitLabel === ALL_UNITS_LABEL
+      ? nonEssayItems
+      : nonEssayItems.filter((i) => i.section === unitLabel);
+  const source = scoped.length > 0 ? scoped : nonEssayItems;
+  const sheetId = `sqs_local_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+  const items: SprintQuickSheetItem[] = [];
+  for (let i = 0; i < 8; i += 1) {
+    const topic = source[i % Math.max(source.length, 1)];
+    const pitfall = topic?.pitfalls[0] ?? '审题先圈关键词与限定条件';
+    const type: SprintQuickSheetItemType =
+      guide.subject === '语文'
+        ? i % 3 === 0
+          ? '默写'
+          : i % 3 === 1
+            ? '口答'
+            : '填空'
+        : i % 2 === 0
+          ? '速算'
+          : '判断';
+    items.push({
+      id: `${sheetId}_q${i + 1}`,
+      type,
+      prompt: topic
+        ? `【${topic.section}】用一句话说出「${topic.title}」最核心的规则或解题步骤，并举 1 个易错提醒。`
+        : `快速自查第 ${i + 1} 项高频基础考点，并说出最容易丢分的地方。`,
+      answer: topic ? `${topic.summary}` : '先圈关键词辨规则，再套步骤回代检验。',
+      tip: pitfall,
+      estMinutes: i < 6 ? 1 : 2,
+      sourceTopicTitle: topic?.title,
+    });
+  }
+
+  return {
+    id: sheetId,
+    guideId: guide.id,
+    unitLabel,
+    title: `${formatGradeDisplay(guide.grade)}${guide.subject} · ${unitLabel}`,
+    subject: guide.subject,
+    grade: guide.grade,
+    term: guide.term,
+    excludedEssay,
+    estimatedMinutes: 10,
+    items,
+    engineUsed: 'local',
+    fallbackReason,
+    createdAt: today,
+  };
+}
+
+export function parseQuickSheetJson(
+  rawText: string,
+  guide: SprintGuide,
+  unitLabel: string,
+  engineUsed: AIEngineUsed,
+  today = getLocalTodayIso(),
+  fallbackReason?: string,
+): SprintQuickSheet {
+  const cleaned = extractJsonObjectText(rawText);
+  const parsed = JSON.parse(cleaned) as {
+    title?: string;
+    estimatedMinutes?: number;
+    items?: Array<Record<string, unknown>>;
+  };
+  const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
+  if (rawItems.length === 0) {
+    throw new Error('AI 未返回快刷题清单');
+  }
+
+  const sheetId = `sqs_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const mapped: SprintQuickSheetItem[] = rawItems.slice(0, 10).map((entry, idx) => {
+    const type = normalizeQuickSheetType(entry.type);
+    const opts = type === '选择' ? cleanStringList(entry.options, 4) : [];
+    const normalizedOpts = opts.length >= 2 ? opts : undefined;
+    return {
+      id: `${sheetId}_q${idx + 1}`,
+      type,
+      prompt: String(entry.prompt ?? `完成第 ${idx + 1} 道快刷题`).trim(),
+      options: normalizedOpts,
+      answer: normalizedOpts
+        ? normalizeMcqAnswer(String(entry.answer ?? '').trim(), normalizedOpts)
+        : String(entry.answer ?? '').trim() || '结合课本要点核对',
+      tip: typeof entry.tip === 'string' && entry.tip.trim() ? entry.tip.trim() : undefined,
+      estMinutes: Math.max(0.5, Math.min(3, Number(entry.estMinutes) || 1)),
+      sourceTopicTitle:
+        typeof entry.sourceTopicTitle === 'string' && entry.sourceTopicTitle.trim()
+          ? entry.sourceTopicTitle.trim()
+          : undefined,
+    };
+  });
+
+  const filtered = filterOutEssayQuickSheetItems(mapped, guide.subject);
+  if (filtered.length === 0) {
+    throw new Error('过滤作文题后无有效快刷题');
+  }
+
+  return {
+    id: sheetId,
+    guideId: guide.id,
+    unitLabel,
+    title:
+      parsed.title?.trim() || `${formatGradeDisplay(guide.grade)}${guide.subject} · ${unitLabel}`,
+    subject: guide.subject,
+    grade: guide.grade,
+    term: guide.term,
+    excludedEssay: guide.subject === '语文',
+    estimatedMinutes: Math.max(5, Math.min(15, Number(parsed.estimatedMinutes) || 10)),
+    items: filtered,
+    engineUsed,
+    fallbackReason,
+    createdAt: today,
+  };
+}
+
+export async function generateSprintQuickSheet(
+  guide: SprintGuide,
+  unitLabel: string,
+  aiConfig: AIConfig,
+  callJson: (
+    prompt: string,
+    cfg: AIConfig,
+    timeoutMs?: number,
+  ) => Promise<{ text: string; modelName: string }>,
+): Promise<SprintQuickSheet> {
+  const today = getLocalTodayIso();
+  const nonEssayItems = guide.items.filter((i) => !isChineseEssayTopic(i, guide.subject));
+  const scoped =
+    unitLabel === ALL_UNITS_LABEL
+      ? nonEssayItems
+      : nonEssayItems.filter((i) => i.section === unitLabel);
+
+  try {
+    const prompt = buildQuickSheetPrompt(guide, unitLabel, scoped);
+    const { text } = await callJson(prompt, aiConfig, 35000);
+    return parseQuickSheetJson(text, guide, unitLabel, 'gemini', today);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : 'AI 暂不可用，已切换离线快刷清单';
+    return buildLocalQuickSheetFallback(guide, unitLabel, today, reason);
+  }
+}
+
+export function convertQuickSheetItemToMistake(
+  qItem: SprintQuickSheetItem,
+  sheet: Pick<SprintQuickSheet, 'grade' | 'term' | 'subject' | 'unitLabel'>,
+  today = getLocalTodayIso(),
+): Mistake {
+  const stage = getStageByGrade(sheet.grade);
+  const optionBlock =
+    qItem.options && qItem.options.length > 0 ? `\n${qItem.options.join('\n')}` : '';
+
+  return {
+    id: `m_qs_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    grade: sheet.grade,
+    stage,
+    subject: sheet.subject,
+    isAdvanced: false,
+    knowledgeNodeId: null,
+    errorDimension: '习惯',
+    errorTag: (qItem.sourceTopicTitle || sheet.unitLabel).slice(0, 6) || '快刷薄弱',
+    source: `10分钟快刷 · ${sheet.unitLabel}`,
+    questionText: `${qItem.prompt}${optionBlock}`,
+    wrongAnswer: '快刷自查时没背熟 / 卡壳',
+    correctAnswer: qItem.answer,
+    solutionSteps: [qItem.tip || `参考答案：${qItem.answer}`],
+    mnemonic: qItem.tip || '每天 10 分钟口答快刷，把熟记变肌肉记忆。',
+    pitfalls: qItem.tip ? [qItem.tip] : undefined,
+    variants: [],
+    status: 'pending',
+    createdAt: today,
+    updatedAt: today,
+    reviewState: createInitialReviewState(today, today),
   };
 }

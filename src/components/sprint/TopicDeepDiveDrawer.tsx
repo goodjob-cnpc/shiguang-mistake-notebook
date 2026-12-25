@@ -21,6 +21,7 @@ import { callGeminiJsonText } from '../../services/aiEngine';
 import {
   convertSprintPracticeToMistake,
   generateTopicDeepDive,
+  isSprintAnswerCorrect,
 } from '../../services/sprintEngine';
 import { MathText } from '../ui/MathText';
 import { TactileButton } from '../ui/TactileButton';
@@ -65,24 +66,17 @@ export function TopicDeepDiveDrawer({ guide, item, onClose }: TopicDeepDiveDrawe
     }
   };
 
-  const isAnswerCorrect = (q: SprintPracticeQuestion, picked: string): boolean => {
-    if (!picked.trim()) return false;
-    const normPicked = picked.trim().toUpperCase().slice(0, 1);
-    const normAns = q.answer.trim().toUpperCase();
-    if (normAns.length === 1 && /[A-D]/.test(normAns)) {
-      return normPicked === normAns;
-    }
-    return picked.trim().toLowerCase() === q.answer.trim().toLowerCase();
-  };
+  const isAnswerCorrect = (q: SprintPracticeQuestion, picked: string): boolean =>
+    isSprintAnswerCorrect(q, picked);
 
-  const handleAddMistake = (q: SprintPracticeQuestion) => {
+  const handleAddMistake = (q: SprintPracticeQuestion, isUncertainCorrect = false) => {
     const picked = selectedAnswers[q.id] ?? '';
-    const mistake = convertSprintPracticeToMistake(
-      q,
-      item,
-      guide,
-      picked ? `自测作答：${picked}` : '自测时不会做 / 思路卡壳',
-    );
+    const wrongText = isUncertainCorrect
+      ? `【猜对/拿不准】作答：${picked || q.answer}`
+      : picked
+        ? `自测作答：${picked}`
+        : '自测时不会做 / 思路卡壳';
+    const mistake = convertSprintPracticeToMistake(q, item, guide, wrongText);
     addMistakeFromSprintPractice(mistake);
     setAddedIds((prev) => ({ ...prev, [q.id]: true }));
   };
@@ -326,22 +320,24 @@ export function TopicDeepDiveDrawer({ guide, item, onClose }: TopicDeepDiveDrawe
                               )}
                               {correct ? '答对了！' : `再巩固（正确答案：${q.answer}）`}
                             </span>
-                            {!correct && (
-                              <button
-                                type="button"
-                                disabled={added}
-                                onClick={() => handleAddMistake(q)}
-                                className={[
-                                  'inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-black border cursor-pointer transition',
-                                  added
-                                    ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-default'
-                                    : 'bg-pending-light text-pending-dark border-pending/40 hover:brightness-95',
-                                ].join(' ')}
-                              >
-                                <PlusCircle className="w-3.5 h-3.5" />
-                                {added ? '已收入错题队列' : '收入错题本（+1天核销）'}
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              disabled={added}
+                              onClick={() => handleAddMistake(q, correct)}
+                              className={[
+                                'inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-black border cursor-pointer transition',
+                                added
+                                  ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-default'
+                                  : 'bg-pending-light text-pending-dark border-pending/40 hover:brightness-95',
+                              ].join(' ')}
+                            >
+                              <PlusCircle className="w-3.5 h-3.5" />
+                              {added
+                                ? '已收入错题队列'
+                                : correct
+                                  ? '虽然答对，但拿不准 → 加入错题本'
+                                  : '收入错题本（+1天核销）'}
+                            </button>
                           </>
                         )}
                       </div>

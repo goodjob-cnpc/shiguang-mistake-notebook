@@ -207,4 +207,22 @@
     padding: 0 !important;
     margin: 0 !important;
   }
+
+  /* 10 分钟单元快刷卷独立黑白省墨打印 */
+  body.printing-sprint-quicksheet #root,
+  body.printing-sprint-quicksheet #sprint-guide-print-root {
+    display: none !important;
+  }
+
+  body.printing-sprint-quicksheet #sprint-quicksheet-print-root {
+    display: block !important;
+    position: static !important;
+    inset: auto !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+  }
 }

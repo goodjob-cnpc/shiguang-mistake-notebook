@@ -20,6 +20,14 @@ export function SprintEntryCard() {
       acc + g.items.filter((i) => i.mastery === 'weak' || i.mastery === 'fuzzy').length,
     0,
   );
+  const diagnosticCount = sprintGuides.reduce(
+    (acc, g) => acc + (g.diagnosticReports?.length ?? 0),
+    0,
+  );
+  const quickSheetCount = sprintGuides.reduce(
+    (acc, g) => acc + (g.quickSheets?.length ?? 0),
+    0,
+  );
 
   const openWithSubject = (subj: Subject) => {
     setDefaultSubject(subj);
@@ -47,7 +55,7 @@ export function SprintEntryCard() {
                 </span>
               </div>
               <p className="text-xs font-semibold text-slate-600 mt-0.5">
-                教材浓缩成高频考点手册（语文六大板块 / 数学高·中·低三档）+ 单薄弱点 AI 对症精讲与 3 道易错题
+                高频考点手册 + 单点 AI 精讲 + 全考点体检（每点 3 题红绿报告）+ 10 分钟单元快刷卷（A4 省墨打印）
               </p>
             </div>
           </div>
@@ -62,6 +70,16 @@ export function SprintEntryCard() {
             {weakPoints > 0 && (
               <span className="px-2.5 py-1 rounded-xl bg-danger-light text-danger">
                 待精讲薄弱点 {weakPoints} 个
+              </span>
+            )}
+            {diagnosticCount > 0 && (
+              <span className="px-2.5 py-1 rounded-xl bg-advanced-light text-advanced-dark">
+                已体检 {diagnosticCount} 次
+              </span>
+            )}
+            {quickSheetCount > 0 && (
+              <span className="px-2.5 py-1 rounded-xl bg-pending-light text-pending-dark">
+                快刷卷 {quickSheetCount} 张
               </span>
             )}
           </div>
