@@ -1,14 +1,13 @@
 import { useState } from 'react';
-import { BookMarked, GraduationCap, Sparkles } from 'lucide-react';
-import type { Subject } from '../../types/schema';
+import { BookMarked, ClipboardCheck, PenTool, Zap } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
 import { TactileButton } from '../ui/TactileButton';
-import { SprintCenterModal } from './SprintCenterModal';
+import { SprintCenterModal, type SprintModalTab } from './SprintCenterModal';
 
 export function SprintEntryCard() {
   const sprintGuides = useAppStore((s) => s.sprintGuides);
   const [modalOpen, setModalOpen] = useState(false);
-  const [defaultSubject, setDefaultSubject] = useState<Subject>('语文');
+  const [initialTab, setInitialTab] = useState<SprintModalTab>('guide');
 
   const totalPoints = sprintGuides.reduce((acc, g) => acc + g.items.length, 0);
   const masteredPoints = sprintGuides.reduce(
@@ -33,8 +32,8 @@ export function SprintEntryCard() {
     0,
   );
 
-  const openWithSubject = (subj: Subject) => {
-    setDefaultSubject(subj);
+  const openTab = (tab: SprintModalTab) => {
+    setInitialTab(tab);
     setModalOpen(true);
   };
 
@@ -94,24 +93,42 @@ export function SprintEntryCard() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <TactileButton
-            variant="surface"
-            size="sm"
-            onClick={() => openWithSubject('语文')}
-            className="min-h-[42px]"
-          >
-            <Sparkles className="w-4 h-4 text-brand-dark" />
-            <span>语文考点手册</span>
-          </TactileButton>
+        <div className="grid grid-cols-2 gap-2 shrink-0">
           <TactileButton
             variant="advanced"
             size="sm"
-            onClick={() => openWithSubject('数学')}
+            onClick={() => openTab('guide')}
             className="min-h-[42px]"
           >
-            <GraduationCap className="w-4 h-4" />
-            <span>打开冲刺中心</span>
+            <BookMarked className="w-4 h-4" />
+            <span>高频考点手册</span>
+          </TactileButton>
+          <TactileButton
+            variant="surface"
+            size="sm"
+            onClick={() => openTab('diagnostic')}
+            className="min-h-[42px]"
+          >
+            <ClipboardCheck className="w-4 h-4 text-brand-dark" />
+            <span>全考点体检</span>
+          </TactileButton>
+          <TactileButton
+            variant="surface"
+            size="sm"
+            onClick={() => openTab('quicksheet')}
+            className="min-h-[42px]"
+          >
+            <Zap className="w-4 h-4 text-pending-dark" />
+            <span>10 分钟快刷卷</span>
+          </TactileButton>
+          <TactileButton
+            variant="surface"
+            size="sm"
+            onClick={() => openTab('dictation')}
+            className="min-h-[42px]"
+          >
+            <PenTool className="w-4 h-4 text-mastered-dark" />
+            <span>字词听写工坊</span>
           </TactileButton>
         </div>
       </section>
@@ -119,7 +136,7 @@ export function SprintEntryCard() {
       <SprintCenterModal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
-        defaultSubject={defaultSubject}
+        initialTab={initialTab}
       />
     </>
   );

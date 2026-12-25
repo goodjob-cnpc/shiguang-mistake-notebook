@@ -42,12 +42,20 @@ import { SprintDiagnosticPanel } from './SprintDiagnosticPanel';
 import { SprintQuickSheetPanel } from './SprintQuickSheetPanel';
 import { SprintDictationPanel } from './SprintDictationPanel';
 
-type SprintModalTab = 'guide' | 'diagnostic' | 'quicksheet' | 'dictation';
+export type SprintModalTab = 'guide' | 'diagnostic' | 'quicksheet' | 'dictation';
+
+const SPRINT_TAB_LABELS: Record<SprintModalTab, string> = {
+  guide: '高频考点手册',
+  diagnostic: '全考点体检（每点 3 题）',
+  quicksheet: '10 分钟单元快刷卷',
+  dictation: '字词 / 单词听写工坊',
+};
 
 interface SprintCenterModalProps {
   open: boolean;
   onClose: () => void;
   defaultSubject?: Subject;
+  initialTab?: SprintModalTab;
 }
 
 const FREQ_META: Record<
@@ -85,6 +93,7 @@ export function SprintCenterModal({
   open,
   onClose,
   defaultSubject,
+  initialTab,
 }: SprintCenterModalProps) {
   const userProfile = useAppStore((s) => s.userProfile);
   const knowledgeNodes = useAppStore((s) => s.knowledgeNodes);
@@ -108,6 +117,11 @@ export function SprintCenterModal({
   const [freqFilter, setFreqFilter] = useState<'all' | ExamFrequency>('all');
   const [masteryFilter, setMasteryFilter] = useState<'all' | SprintPointMastery>('all');
   const [deepDiveItemId, setDeepDiveItemId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setActiveTab(initialTab ?? 'guide');
+  }, [open, initialTab]);
 
   useEffect(() => {
     if (!open) return;
@@ -164,9 +178,12 @@ export function SprintCenterModal({
         knowledgeNodes,
         callGeminiJsonText,
       );
+      const wasEmpty = !activeGuide;
       upsertSprintGuide(guide);
       setActiveGuideId(guide.id);
-      setActiveTab('guide');
+      if (!wasEmpty && activeTab === 'guide') {
+        setActiveTab('guide');
+      }
       setSectionFilter('全部');
       setFreqFilter('all');
       setMasteryFilter('all');
@@ -360,12 +377,14 @@ export function SprintCenterModal({
                   还没有生成高频考点复习手册
                 </h3>
                 <p className="text-xs font-semibold text-slate-500 max-w-md mx-auto leading-relaxed">
-                  选择上方「年级 / 学期 / 学科 / 教材版本 / 地区考情」后点击「生成考点手册」，即可生成语文六大专属板块或数学/理科高·中·低频三档导航手册，并永久云端缓存在当前账号下。
+                  {activeTab !== 'guide'
+                    ? `先点击上方「生成考点手册」初始化本学期教材，完成后将自动进入「${SPRINT_TAB_LABELS[activeTab]}」。`
+                    : '选择上方「年级 / 学期 / 学科 / 教材版本 / 地区考情」后点击「生成考点手册」，即可生成语文六大专属板块或数学/理科高·中·低频三档导航手册，并永久云端缓存在当前账号下。'}
                 </p>
               </div>
             ) : (
               <>
-                {/* 3-Tab 切换栏（打印隐藏） */}
+                {/* 4-Tab 切换栏（打印隐藏） */}
                 <div className="no-print flex flex-wrap items-center gap-2 border-b border-card-border pb-3">
                   <button
                     type="button"
