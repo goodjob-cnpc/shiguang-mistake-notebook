@@ -18,7 +18,7 @@ test('Chinese vs Math prompts include subject-specific required sections', () =>
     term: '上学期',
     subject: '语文',
     edition: '人教版（统编）',
-    region: '江苏 / 无锡',
+    region: '江苏',
   });
   assert.ok(cnPrompt.includes('字词基础与多音字'));
   assert.ok(cnPrompt.includes('必背古诗文'));
@@ -53,7 +53,7 @@ test('Chinese vs Math prompts include subject-specific required sections', () =>
       term: '上学期',
       subject: '语文',
       edition: '人教版（统编）',
-      region: '江苏 / 无锡',
+      region: '江苏',
     },
   );
   assert.ok(essayDivePrompt.includes('essayMaterials'));
@@ -71,7 +71,7 @@ test('extractJsonObjectText and parseSprintGuideJson handle fenced JSON and defa
       term: '上学期',
       subject: '数学',
       edition: '苏教版',
-      region: '江苏 / 无锡',
+      region: '江苏',
     },
     'gemini',
     '2026-12-26',
@@ -120,7 +120,7 @@ test('local fallbacks generate complete Chinese 6-section guide, Math guide, and
       term: '上学期',
       subject: '语文',
       edition: '人教版（统编）',
-      region: '江苏 / 无锡',
+      region: '江苏',
     },
     [],
     '2026-12-26',
@@ -142,7 +142,7 @@ test('local fallbacks generate complete Chinese 6-section guide, Math guide, and
       term: '上学期',
       subject: '数学',
       edition: '苏教版',
-      region: '江苏 / 无锡',
+      region: '江苏',
     },
     [
       {
@@ -172,7 +172,7 @@ test('convertSprintPracticeToMistake populates pitfalls and +1 day initial revie
       term: '上学期',
       subject: '语文',
       edition: '人教版（统编）',
-      region: '江苏 / 无锡',
+      region: '江苏',
     },
     [],
     '2026-12-26',

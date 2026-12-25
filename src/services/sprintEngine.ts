@@ -28,7 +28,7 @@ export const TEXTBOOK_EDITIONS = [
 ] as const;
 
 export const EXAM_REGIONS = [
-  '江苏 / 无锡',
+  '江苏',
   '上海',
   '北京',
   '浙江',
