@@ -1049,6 +1049,7 @@ export default {
           quizRecords?: Array<Record<string, unknown>>;
           knowledgeNodeOverrides?: Record<string, KnowledgeOverrideEntry>;
           selectedPrintMistakeIds?: string[];
+          sprintGuides?: Array<Record<string, unknown>>;
         };
         const mistakes = Array.isArray(body.mistakes) ? body.mistakes : [];
         if (mistakes.length > MAX_WORKSPACE_MISTAKES) {
@@ -1073,6 +1074,7 @@ export default {
           selectedPrintMistakeIds: Array.isArray(body.selectedPrintMistakeIds)
             ? body.selectedPrintMistakeIds
             : [],
+          sprintGuides: Array.isArray(body.sprintGuides) ? body.sprintGuides : [],
         });
         return resJson({ ok: true, ...saved });
       } catch (err) {

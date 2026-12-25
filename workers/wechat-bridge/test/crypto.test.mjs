@@ -1016,6 +1016,7 @@ function createMockD1(options = {}) {
             u.updated_at = updatedAt;
           }
         } else if (s.startsWith('INSERT INTO user_workspaces') && s.includes('ON CONFLICT')) {
+          const hasSprint = s.includes('sprint_guides_json');
           workspaces.set(params[0], {
             user_id: params[0],
             profile_json: params[1],
@@ -1023,8 +1024,9 @@ function createMockD1(options = {}) {
             quiz_records_json: params[3],
             knowledge_overrides_json: params[4],
             selected_print_ids_json: params[5],
-            version: params[6],
-            updated_at: params[7],
+            sprint_guides_json: hasSprint ? params[6] : '[]',
+            version: hasSprint ? params[7] : params[6],
+            updated_at: hasSprint ? params[8] : params[7],
           });
         } else if (s.startsWith('INSERT INTO user_workspaces')) {
           workspaces.set(params[0], {
@@ -1034,6 +1036,7 @@ function createMockD1(options = {}) {
             quiz_records_json: '[]',
             knowledge_overrides_json: '{}',
             selected_print_ids_json: '[]',
+            sprint_guides_json: '[]',
             version: 1,
             updated_at: params[2],
           });
@@ -2590,4 +2593,101 @@ test('Worker weekly report Feishu push enforces auth, strict per-user chat bindi
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('Worker persists sprintGuides per user in workspace and includes sprintGuidesCount in backup export', async () => {
+  const kvStore = new Map();
+  const mockDb = createMockD1();
+  const env = {
+    INBOX_KV: {
+      get: async (k) => kvStore.get(k) ?? null,
+      put: async (k, v) => {
+        kvStore.set(k, v);
+      },
+    },
+    DB: mockDb,
+    INVITE_CODE: 'SG-SPRINT-INVITE-777',
+    SESSION_SECRET: 'sprint_guides_secret',
+  };
+  const ctx = { waitUntil: () => {} };
+
+  const reg = async (username, ip) => {
+    const r = await worker.fetch(
+      new Request('https://example.com/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': ip },
+        body: JSON.stringify({
+          username,
+          password: 'SprintStrong123!',
+          inviteCode: 'SG-SPRINT-INVITE-777',
+          name: username,
+          currentGrade: '六年级',
+        }),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(r.status, 201);
+    return r.json();
+  };
+
+  const userA = await reg('sprint_a', '50.0.0.1');
+  const userB = await reg('sprint_b', '50.0.0.2');
+
+  const putRes = await worker.fetch(
+    new Request('https://example.com/api/workspace', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${userA.sessionToken}`,
+      },
+      body: JSON.stringify({
+        profile: { name: 'A同学', currentGrade: '六年级' },
+        mistakes: [],
+        reflections: [],
+        quizRecords: [],
+        knowledgeNodeOverrides: {},
+        selectedPrintMistakeIds: [],
+        sprintGuides: [{ id: 'sg_a_1', title: 'A专属语文手册', items: [] }],
+      }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(putRes.status, 200);
+
+  const wsA = await (
+    await worker.fetch(
+      new Request('https://example.com/api/workspace', {
+        headers: { Authorization: `Bearer ${userA.sessionToken}` },
+      }),
+      env,
+      ctx,
+    )
+  ).json();
+  const wsB = await (
+    await worker.fetch(
+      new Request('https://example.com/api/workspace', {
+        headers: { Authorization: `Bearer ${userB.sessionToken}` },
+      }),
+      env,
+      ctx,
+    )
+  ).json();
+
+  assert.equal(wsA.workspace.sprintGuides.length, 1);
+  assert.equal(wsA.workspace.sprintGuides[0].id, 'sg_a_1');
+  assert.equal(wsB.workspace.sprintGuides.length, 0);
+
+  const bakA = await (
+    await worker.fetch(
+      new Request('https://example.com/api/backup/export', {
+        headers: { Authorization: `Bearer ${userA.sessionToken}` },
+      }),
+      env,
+      ctx,
+    )
+  ).json();
+  assert.equal(bakA.termArchiveSummary.sprintGuidesCount, 1);
+  assert.equal(bakA.workspace.sprintGuides[0].title, 'A专属语文手册');
 });

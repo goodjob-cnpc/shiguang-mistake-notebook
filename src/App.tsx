@@ -156,6 +156,7 @@ export function App() {
               useAppStore.getState().knowledgeNodes,
             ),
             selectedPrintMistakeIds: useAppStore.getState().selectedPrintMistakeIds,
+            sprintGuides: useAppStore.getState().sprintGuides,
           });
         }
       } catch (err) {
@@ -195,6 +196,7 @@ export function App() {
         quizRecords: state.quizRecords,
         knowledgeNodeOverrides: buildKnowledgeOverrides(state.knowledgeNodes),
         selectedPrintMistakeIds: state.selectedPrintMistakeIds,
+        sprintGuides: state.sprintGuides,
       };
       const serialized = JSON.stringify(payload);
       if (serialized === lastSavedSnapshotRef.current) return;

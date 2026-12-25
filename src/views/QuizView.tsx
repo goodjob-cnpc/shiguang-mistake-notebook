@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { BookMarked, Loader2 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import {
   formatGradeDisplay,
@@ -18,6 +18,8 @@ import { XiaoSiFox } from '../components/mascot/XiaoSiFox';
 import { QuizConfigPanel } from '../components/quiz/QuizConfigPanel';
 import { QuizActivePanel } from '../components/quiz/QuizActivePanel';
 import { QuizReportPanel } from '../components/quiz/QuizReportPanel';
+import { SprintCenterModal } from '../components/sprint/SprintCenterModal';
+import { TactileButton } from '../components/ui/TactileButton';
 
 type QuizPhase = 'config' | 'loading' | 'active' | 'report';
 
@@ -64,6 +66,7 @@ export function QuizView() {
   const [answers, setAnswers] = useState<Record<string, QuizAnswerValue>>({});
   const [report, setReport] = useState<QuizGradeReport | null>(null);
   const [wrongsImported, setWrongsImported] = useState(false);
+  const [sprintOpen, setSprintOpen] = useState(false);
 
   // 若从知识地图锁定知识点跳入，自动同步年级与学科
   useEffect(() => {
@@ -165,13 +168,24 @@ export function QuizView() {
   return (
     <div className="space-y-6 animate-fade-up">
       {/* 顶部标题栏 */}
-      <section>
-        <h1 className="text-xl sm:text-2xl lg:text-3xl font-black text-slate-800 tracking-tight">
-          AI 闯关出题与掌握度评估
-        </h1>
-        <p className="text-xs sm:text-sm font-semibold text-slate-500 mt-1">
-          支持跨年级超前挑战；答对自动点亮知识地图，答错可一键收入错题本并同步周末 A4 打印卷
-        </p>
+      <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl sm:text-2xl lg:text-3xl font-black text-slate-800 tracking-tight">
+            AI 闯关出题与掌握度评估
+          </h1>
+          <p className="text-xs sm:text-sm font-semibold text-slate-500 mt-1">
+            支持跨年级超前挑战；答对自动点亮知识地图，答错可一键收入错题本并同步周末 A4 打印卷
+          </p>
+        </div>
+        <TactileButton
+          variant="surface"
+          size="sm"
+          onClick={() => setSprintOpen(true)}
+          className="shrink-0 self-start sm:self-center"
+        >
+          <BookMarked className="w-4 h-4 text-advanced-dark" />
+          <span>高频考点手册 & 精讲</span>
+        </TactileButton>
       </section>
 
       {phase === 'config' && (
@@ -226,6 +240,11 @@ export function QuizView() {
           onGoToPrint={() => setActiveTab('print')}
         />
       )}
+      <SprintCenterModal
+        open={sprintOpen}
+        onClose={() => setSprintOpen(false)}
+        defaultSubject={subject}
+      />
     </div>
   );
 }

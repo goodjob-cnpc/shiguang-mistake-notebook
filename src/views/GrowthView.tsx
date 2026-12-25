@@ -6,6 +6,7 @@ import { TactileButton } from '../components/ui/TactileButton';
 import { GrowthTimeline } from '../components/growth/GrowthTimeline';
 import { TodayReviewCard } from '../components/growth/TodayReviewCard';
 import { WeeklyReportCard } from '../components/growth/WeeklyReportCard';
+import { SprintEntryCard } from '../components/sprint/SprintEntryCard';
 import { StatsOverview } from '../components/growth/StatsOverview';
 import { GradeSubjectMatrix } from '../components/growth/GradeSubjectMatrix';
 import { KnowledgeMap } from '../components/growth/KnowledgeMap';
@@ -57,6 +58,9 @@ export function GrowthView() {
 
       {/* 0.5 家长周报与专属飞书群推送 */}
       <WeeklyReportCard />
+
+      {/* 0.6 期末/阶段冲刺复习中心（高频考点手册 + AI 对症精讲） */}
+      <SprintEntryCard />
 
       {/* 1. 全学段横向成长时间轴 + 阶段成长小报 */}
       <GrowthTimeline />

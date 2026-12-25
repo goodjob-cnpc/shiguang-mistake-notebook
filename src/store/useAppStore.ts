@@ -31,6 +31,9 @@ import {
   type OrganizeReport,
   type QuizRecord,
   type Reflection,
+  type SprintGuide,
+  type SprintPointMastery,
+  type SprintTopicDeepDive,
   type Subject,
   type UserProfile,
 } from '../types/schema';
@@ -123,6 +126,7 @@ interface PersistedSlice {
   quizRecords: QuizRecord[];
   inboxItems: InboxItem[];
   selectedPrintMistakeIds: string[];
+  sprintGuides: SprintGuide[];
   aiConfig: AIConfig;
 }
 
@@ -216,6 +220,19 @@ interface AppState extends PersistedSlice {
   pushToast: (message: string, tone?: ToastTone) => void;
   dismissToast: (id: string) => void;
   clearBusinessData: () => void;
+  upsertSprintGuide: (guide: SprintGuide) => void;
+  deleteSprintGuide: (guideId: string) => void;
+  setSprintItemMastery: (
+    guideId: string,
+    itemId: string,
+    mastery: SprintPointMastery,
+  ) => void;
+  saveSprintTopicDeepDive: (
+    guideId: string,
+    itemId: string,
+    deepDive: SprintTopicDeepDive,
+  ) => void;
+  addMistakeFromSprintPractice: (mistake: Mistake) => void;
   loadDemoData: () => void;
   resetDemoData: () => void;
 }
@@ -231,6 +248,7 @@ const INITIAL_PERSISTED: PersistedSlice = {
   quizRecords: [],
   inboxItems: [],
   selectedPrintMistakeIds: [],
+  sprintGuides: [],
   aiConfig: DEFAULT_AI_CONFIG,
 };
 
@@ -321,6 +339,7 @@ export const useAppStore = create<AppState>()(
           selectedPrintMistakeIds: Array.isArray(payload.selectedPrintMistakeIds)
             ? payload.selectedPrintMistakeIds
             : [],
+          sprintGuides: Array.isArray(payload.sprintGuides) ? payload.sprintGuides : [],
           cloudWorkspaceVersion: payload.version ?? 1,
           cloudWorkspaceLoaded: true,
           cloudSyncStatus: 'synced',
@@ -346,6 +365,7 @@ export const useAppStore = create<AppState>()(
           quizRecords: [],
           inboxItems: [],
           selectedPrintMistakeIds: [],
+          sprintGuides: [],
           selectedTimelineGrade: DEFAULT_PROFILE.currentGrade,
           mistakeFilters: { ...DEFAULT_MISTAKE_FILTERS },
           pendingQuizTarget: null,
@@ -990,6 +1010,7 @@ export const useAppStore = create<AppState>()(
           quizRecords: [],
           inboxItems: [],
           selectedPrintMistakeIds: [],
+          sprintGuides: [],
           knowledgeNodes: CLEAN_KNOWLEDGE_NODES.map((n) => ({ ...n })),
           userProfile: {
             ...state.userProfile,
@@ -1004,6 +1025,95 @@ export const useAppStore = create<AppState>()(
           '已清空全部学习数据，个人档案与 AI/云同步配置均已保留',
           'success',
         );
+      },
+
+      upsertSprintGuide: (guide) => {
+        set((state) => {
+          const rest = state.sprintGuides.filter(
+            (g) =>
+              g.id !== guide.id &&
+              !(
+                g.grade === guide.grade &&
+                g.term === guide.term &&
+                g.subject === guide.subject &&
+                g.edition === guide.edition &&
+                g.region === guide.region
+              ),
+          );
+          return { sprintGuides: [guide, ...rest].slice(0, 12) };
+        });
+      },
+
+      deleteSprintGuide: (guideId) => {
+        set((state) => ({
+          sprintGuides: state.sprintGuides.filter((g) => g.id !== guideId),
+        }));
+        get().pushToast('已移除该份考点手册', 'info');
+      },
+
+      setSprintItemMastery: (guideId, itemId, mastery) => {
+        const today = getTodayIsoDate();
+        let linkedNodeId: string | null = null;
+        set((state) => {
+          const sprintGuides = state.sprintGuides.map((g) => {
+            if (g.id !== guideId) return g;
+            return {
+              ...g,
+              updatedAt: today,
+              items: g.items.map((item) => {
+                if (item.id !== itemId) return item;
+                linkedNodeId = item.linkedNodeId ?? null;
+                return { ...item, mastery };
+              }),
+            };
+          });
+          const knowledgeNodes = linkedNodeId
+            ? state.knowledgeNodes.map((node) => {
+                if (node.id !== linkedNodeId) return node;
+                const status: KnowledgeStatus =
+                  mastery === 'mastered'
+                    ? 'mastered'
+                    : mastery === 'weak' || mastery === 'fuzzy'
+                      ? 'need_work'
+                      : node.status;
+                return { ...node, status, source: 'manual' as KnowledgeSource, updatedAt: today };
+              })
+            : state.knowledgeNodes;
+          return { sprintGuides, knowledgeNodes };
+        });
+      },
+
+      saveSprintTopicDeepDive: (guideId, itemId, deepDive) => {
+        const today = getTodayIsoDate();
+        set((state) => ({
+          sprintGuides: state.sprintGuides.map((g) => {
+            if (g.id !== guideId) return g;
+            return {
+              ...g,
+              updatedAt: today,
+              items: g.items.map((item) =>
+                item.id === itemId ? { ...item, deepDive } : item,
+              ),
+            };
+          }),
+        }));
+      },
+
+      addMistakeFromSprintPractice: (mistake) => {
+        const exists = get().mistakes.some(
+          (m) => m.questionText === mistake.questionText && m.subject === mistake.subject,
+        );
+        if (exists) {
+          get().pushToast('该道典型易错题已在错题库中', 'info');
+          return;
+        }
+        set((state) => ({
+          mistakes: [mistake, ...state.mistakes],
+          selectedPrintMistakeIds: state.selectedPrintMistakeIds.includes(mistake.id)
+            ? state.selectedPrintMistakeIds
+            : [mistake.id, ...state.selectedPrintMistakeIds],
+        }));
+        get().pushToast('已收入错题本并排入第 1 天核销复习队列！', 'success');
       },
 
       loadDemoData: () => {
@@ -1167,6 +1277,7 @@ export const useAppStore = create<AppState>()(
         quizRecords: state.quizRecords,
         inboxItems: state.inboxItems,
         selectedPrintMistakeIds: state.selectedPrintMistakeIds,
+        sprintGuides: state.sprintGuides,
         aiConfig: state.aiConfig,
       }),
     },

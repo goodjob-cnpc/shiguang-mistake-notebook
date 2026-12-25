@@ -160,6 +160,8 @@ export interface Mistake {
   /** 收集箱先归档后补标标记 */
   needsTagging?: boolean;
   taggingReason?: string;
+  /** 1~3 条具体易错点排查 */
+  pitfalls?: string[];
 }
 
 export type PaperGradingStatus = 'ungraded_auto_graded' | 'graded_rechecked' | 'mixed';
@@ -314,4 +316,71 @@ export interface TimelineStageInfo {
   habitImproved: string;
   sampleQuote: string;
   advanceKeyword?: string;
+}
+
+export type ExamFrequency = 'high' | 'medium' | 'low';
+
+export type SprintTerm = '上学期' | '下学期';
+
+export type SprintPointMastery = 'unreviewed' | 'mastered' | 'fuzzy' | 'weak';
+
+export interface SprintPracticeQuestion {
+  id: string;
+  question: string;
+  options?: string[];
+  answer: string;
+  analysis: string;
+  pitfallTip?: string;
+}
+
+export interface SprintEssayMaterial {
+  theme: string;
+  angle: string;
+  example: string;
+}
+
+export interface SprintTopicDeepDive {
+  topicKey: string;
+  conceptExplain: string;
+  examPatterns: string[];
+  pitfalls: string[];
+  mnemonic: string;
+  essayMaterials?: SprintEssayMaterial[];
+  questions: SprintPracticeQuestion[];
+  engineUsed: AIEngineUsed;
+  generatedAt: string;
+  fallbackReason?: string;
+}
+
+export interface SprintKnowledgeItem {
+  id: string;
+  section: string;
+  title: string;
+  frequency: ExamFrequency;
+  summary: string;
+  examTypes: string[];
+  pitfalls: string[];
+  /** 语文古诗文/阅读要素/作文素材等附加记忆卡片 */
+  extraLabel?: string;
+  extraContent?: string;
+  mastery: SprintPointMastery;
+  linkedNodeId?: string | null;
+  deepDive?: SprintTopicDeepDive;
+}
+
+export interface SprintGuide {
+  id: string;
+  grade: Grade;
+  term: SprintTerm;
+  subject: Subject;
+  edition: string;
+  region: string;
+  title: string;
+  overview: string;
+  sections: string[];
+  items: SprintKnowledgeItem[];
+  engineUsed: AIEngineUsed;
+  fallbackReason?: string;
+  createdAt: string;
+  updatedAt: string;
 }

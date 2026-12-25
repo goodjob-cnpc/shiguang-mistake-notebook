@@ -45,6 +45,7 @@ interface RawAIMistake {
   correctAnswer?: string;
   solutionSteps?: string[];
   mnemonic?: string;
+  pitfalls?: string[];
   gradingSource?: string;
   gradingNote?: string;
   needsTagging?: boolean;
@@ -233,6 +234,7 @@ ${kpSummary}
       "correctAnswer": "简洁正确答案",
       "solutionSteps": ["第一步...", "第二步..."],
       "mnemonic": "1句朗朗上口的避坑口诀",
+      "pitfalls": ["易错点1（具体说明最容易踩的坑）", "易错点2"],
       "variants": [
         {
           "type": "同源换数|逆向题|拔高题",
@@ -424,6 +426,12 @@ async function hydratePayload(
           ? rm.solutionSteps
           : ['请对照题干条件与公式逐步演算核对。'],
       mnemonic: rm.mnemonic?.trim() || '先圈关键词辨清题意，再动笔逐步演算。',
+      pitfalls: Array.isArray(rm.pitfalls)
+        ? rm.pitfalls
+            .map((p) => (typeof p === 'string' ? p.trim() : ''))
+            .filter(Boolean)
+            .slice(0, 3)
+        : undefined,
       gradingSource: normalizeGradingSource(rm.gradingSource),
       gradingNote: rm.gradingNote?.trim() || undefined,
       variants:
@@ -639,6 +647,83 @@ async function callGeminiRaw(
   return (await res.json()) as {
     candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
   };
+}
+
+/** 通用 JSON 文本生成 helper（优先使用云端受保护代理，支持超时与空响应校验） */
+export async function callGeminiJsonText(
+  prompt: string,
+  aiConfig: AIConfig,
+  timeoutMs = 28000,
+): Promise<{ text: string; modelName: string }> {
+  const proxyUrl = getWorkerGeminiProxyUrl(aiConfig.syncEndpointUrl);
+  const activeToken = getActiveCloudToken(aiConfig);
+  const proxy = proxyUrl && activeToken ? { proxyUrl, token: activeToken } : undefined;
+  const cfg = aiConfig.gemini;
+  const modelName = normalizeGeminiModel(cfg.model);
+
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const requestBody = {
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: {
+        temperature: 0.35,
+        responseMimeType: 'application/json',
+      },
+    };
+    let res: Response;
+    if (cfg.apiKey.trim()) {
+      const baseUrl = normalizeBaseUrl(
+        cfg.baseUrl,
+        'https://generativelanguage.googleapis.com/v1beta',
+      );
+      const endpoint = `${baseUrl}/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(cfg.apiKey.trim())}`;
+      res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(requestBody),
+        signal: controller.signal,
+      });
+    } else if (proxy) {
+      res = await fetch(proxy.proxyUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${proxy.token}`,
+        },
+        body: JSON.stringify({ model: modelName, body: requestBody }),
+        signal: controller.signal,
+      });
+    } else {
+      throw new Error('未登录或未配置云端 AI 代理');
+    }
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`Gemini HTTP ${res.status}: ${errText.slice(0, 120)}`);
+    }
+
+    const data = (await res.json()) as {
+      candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
+    };
+    const parts = data.candidates?.[0]?.content?.parts ?? [];
+    const text = parts
+      .filter((p) => !p.thought && typeof p.text === 'string')
+      .map((p) => p.text ?? '')
+      .join('\n')
+      .trim();
+    if (!text) {
+      throw new Error('AI 返回内容为空');
+    }
+    return { text, modelName };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error(`AI 请求超时（${Math.round(timeoutMs / 1000)} 秒）`);
+    }
+    throw err;
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
 }
 
 async function callGeminiOrganizeSingleBatch(

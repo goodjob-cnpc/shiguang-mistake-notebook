@@ -64,6 +64,7 @@ export interface WorkspacePayload {
   quizRecords: Array<Record<string, unknown>>;
   knowledgeNodeOverrides: Record<string, KnowledgeOverrideEntry>;
   selectedPrintMistakeIds: string[];
+  sprintGuides?: Array<Record<string, unknown>>;
   version: number;
   updatedAt: number;
 }
@@ -78,6 +79,7 @@ function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
 }
 
 export const MAX_WORKSPACE_MISTAKES = 2000;
+export const MAX_SPRINT_GUIDES = 12;
 const MISTAKE_BATCH_SIZE = 100;
 export const BACKUP_EXPORT_VERSION = '1.0';
 
@@ -427,22 +429,38 @@ export async function getUserWorkspace(
   db: D1DatabaseLike,
   userId: string,
 ): Promise<WorkspacePayload | null> {
-  const ws = await db
-    .prepare(
-      `SELECT profile_json, reflections_json, quiz_records_json,
-              knowledge_overrides_json, selected_print_ids_json, version, updated_at
-       FROM user_workspaces WHERE user_id = ? LIMIT 1`,
-    )
-    .bind(userId)
-    .first<{
-      profile_json: string;
-      reflections_json: string;
-      quiz_records_json: string;
-      knowledge_overrides_json: string;
-      selected_print_ids_json: string;
-      version: number;
-      updated_at: number;
-    }>();
+  let ws: {
+    profile_json: string;
+    reflections_json: string;
+    quiz_records_json: string;
+    knowledge_overrides_json: string;
+    selected_print_ids_json: string;
+    sprint_guides_json?: string;
+    version: number;
+    updated_at: number;
+  } | null = null;
+
+  try {
+    ws = await db
+      .prepare(
+        `SELECT profile_json, reflections_json, quiz_records_json,
+                knowledge_overrides_json, selected_print_ids_json, sprint_guides_json,
+                version, updated_at
+         FROM user_workspaces WHERE user_id = ? LIMIT 1`,
+      )
+      .bind(userId)
+      .first();
+  } catch {
+    // 兼容尚未执行 0005 迁移的旧库或 mock D1
+    ws = await db
+      .prepare(
+        `SELECT profile_json, reflections_json, quiz_records_json,
+                knowledge_overrides_json, selected_print_ids_json, version, updated_at
+         FROM user_workspaces WHERE user_id = ? LIMIT 1`,
+      )
+      .bind(userId)
+      .first();
+  }
 
   if (!ws) return null;
 
@@ -468,6 +486,7 @@ export async function getUserWorkspace(
       {},
     ),
     selectedPrintMistakeIds: safeParseJson<string[]>(ws.selected_print_ids_json, []),
+    sprintGuides: safeParseJson<Array<Record<string, unknown>>>(ws.sprint_guides_json, []),
     version: Number(ws.version ?? 1),
     updatedAt: Number(ws.updated_at ?? Date.now()),
   };
@@ -483,6 +502,7 @@ export async function saveUserWorkspace(
     quizRecords: Array<Record<string, unknown>>;
     knowledgeNodeOverrides: Record<string, KnowledgeOverrideEntry>;
     selectedPrintMistakeIds: string[];
+    sprintGuides?: Array<Record<string, unknown>>;
   },
 ): Promise<{ version: number; updatedAt: number }> {
   const now = Date.now();
@@ -557,20 +577,25 @@ export async function saveUserWorkspace(
     );
   }
 
+  const safeSprintGuides = Array.isArray(payload.sprintGuides)
+    ? payload.sprintGuides.slice(0, MAX_SPRINT_GUIDES)
+    : [];
+
   // 3. 全部错题写入成功后，再提交工作区元数据与显示名更新
   const metaStatements: D1PreparedStatementLike[] = [
     db
       .prepare(
         `INSERT INTO user_workspaces (
           user_id, profile_json, reflections_json, quiz_records_json,
-          knowledge_overrides_json, selected_print_ids_json, version, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          knowledge_overrides_json, selected_print_ids_json, sprint_guides_json, version, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(user_id) DO UPDATE SET
           profile_json = excluded.profile_json,
           reflections_json = excluded.reflections_json,
           quiz_records_json = excluded.quiz_records_json,
           knowledge_overrides_json = excluded.knowledge_overrides_json,
           selected_print_ids_json = excluded.selected_print_ids_json,
+          sprint_guides_json = excluded.sprint_guides_json,
           version = excluded.version,
           updated_at = excluded.updated_at`,
       )
@@ -581,6 +606,7 @@ export async function saveUserWorkspace(
         JSON.stringify(payload.quizRecords ?? []),
         JSON.stringify(payload.knowledgeNodeOverrides ?? {}),
         JSON.stringify(payload.selectedPrintMistakeIds ?? []),
+        JSON.stringify(safeSprintGuides),
         nextVersion,
         now,
       ),
@@ -715,6 +741,7 @@ export interface BackupTermArchiveSummary {
   reflectionsCount: number;
   quizRecordsCount: number;
   knowledgeOverridesCount: number;
+  sprintGuidesCount?: number;
   inboxItemsCount: number;
   byGrade: Record<string, number>;
 }
@@ -766,6 +793,7 @@ function summarizeTermArchive(
     reflectionsCount: workspace.reflections.length,
     quizRecordsCount: workspace.quizRecords.length,
     knowledgeOverridesCount: Object.keys(workspace.knowledgeNodeOverrides ?? {}).length,
+    sprintGuidesCount: Array.isArray(workspace.sprintGuides) ? workspace.sprintGuides.length : 0,
     inboxItemsCount: inboxItems.length,
     byGrade,
   };
@@ -782,6 +810,7 @@ async function buildSingleUserBackup(
     quizRecords: [],
     knowledgeNodeOverrides: {},
     selectedPrintMistakeIds: [],
+    sprintGuides: [],
     version: 0,
     updatedAt: 0,
   };

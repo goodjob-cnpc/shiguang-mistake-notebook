@@ -7,6 +7,7 @@ import type {
   Mistake,
   QuizRecord,
   Reflection,
+  SprintGuide,
   UserProfile,
 } from '../types/schema';
 import { DEFAULT_SYNC_ENDPOINT_URL, resolveSyncEndpointUrl } from './aiEngine';
@@ -24,6 +25,7 @@ export interface CloudWorkspacePayload {
   quizRecords: QuizRecord[];
   knowledgeNodeOverrides: Record<string, KnowledgeOverrideEntry>;
   selectedPrintMistakeIds: string[];
+  sprintGuides?: SprintGuide[];
   version: number;
   updatedAt: number;
 }
