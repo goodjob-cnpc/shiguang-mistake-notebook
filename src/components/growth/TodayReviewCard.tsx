@@ -33,7 +33,7 @@ export function TodayReviewCard() {
   return (
     <section
       aria-label="今日核销间隔复习清单"
-      className="bg-white rounded-3xl p-5 sm:p-6 border-2 border-pending/50 border-b-4 space-y-4 shadow-xs"
+      className="bg-white rounded-3xl p-5 sm:p-6 border border-card-border space-y-4 shadow-xs"
     >
       {/* 头部摘要 + 双一键入口 */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">

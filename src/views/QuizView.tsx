@@ -18,7 +18,6 @@ import { XiaoSiFox } from '../components/mascot/XiaoSiFox';
 import { QuizConfigPanel } from '../components/quiz/QuizConfigPanel';
 import { QuizActivePanel } from '../components/quiz/QuizActivePanel';
 import { QuizReportPanel } from '../components/quiz/QuizReportPanel';
-import { SprintCenterModal } from '../components/sprint/SprintCenterModal';
 import { TactileButton } from '../components/ui/TactileButton';
 
 type QuizPhase = 'config' | 'loading' | 'active' | 'report';
@@ -66,7 +65,6 @@ export function QuizView() {
   const [answers, setAnswers] = useState<Record<string, QuizAnswerValue>>({});
   const [report, setReport] = useState<QuizGradeReport | null>(null);
   const [wrongsImported, setWrongsImported] = useState(false);
-  const [sprintOpen, setSprintOpen] = useState(false);
 
   // 若从知识地图锁定知识点跳入，自动同步年级与学科
   useEffect(() => {
@@ -180,11 +178,11 @@ export function QuizView() {
         <TactileButton
           variant="surface"
           size="sm"
-          onClick={() => setSprintOpen(true)}
+          onClick={() => setActiveTab('sprint')}
           className="shrink-0 self-start sm:self-center"
         >
           <BookMarked className="w-4 h-4 text-advanced-dark" />
-          <span>高频考点手册 & 精讲</span>
+          <span>去考前冲刺中心</span>
         </TactileButton>
       </section>
 
@@ -240,11 +238,6 @@ export function QuizView() {
           onGoToPrint={() => setActiveTab('print')}
         />
       )}
-      <SprintCenterModal
-        open={sprintOpen}
-        onClose={() => setSprintOpen(false)}
-        defaultSubject={subject}
-      />
     </div>
   );
 }

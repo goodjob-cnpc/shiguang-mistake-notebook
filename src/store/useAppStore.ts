@@ -35,7 +35,9 @@ import {
   type KnowledgeSystem,
   type Mistake,
   type NavTab,
+  type NavTabTarget,
   type OrganizeReport,
+  type PracticeSubTab,
   type QuizRecord,
   type Reflection,
   type SprintDiagnosticReport,
@@ -143,6 +145,7 @@ interface PersistedSlice {
 interface AppState extends PersistedSlice {
   // 非持久化 UI 状态
   activeTab: NavTab;
+  practiceSubTab: PracticeSubTab;
   selectedTimelineGrade: Grade;
   selectedKnowledgeSystem: KnowledgeSystem;
   mistakeFilters: MistakeFilters;
@@ -168,7 +171,8 @@ interface AppState extends PersistedSlice {
   setCloudWorkspaceLoaded: (loaded: boolean) => void;
   hydrateFromCloudWorkspace: (payload: CloudWorkspacePayload) => void;
   logoutAccount: (silent?: boolean) => void;
-  setActiveTab: (tab: NavTab) => void;
+  setActiveTab: (tab: NavTabTarget) => void;
+  setPracticeSubTab: (sub: PracticeSubTab) => void;
   setSelectedTimelineGrade: (grade: Grade) => void;
   setSelectedKnowledgeSystem: (system: KnowledgeSystem) => void;
   setKnowledgeNodeStatus: (
@@ -297,7 +301,8 @@ export const useAppStore = create<AppState>()(
   persist(
     (set, get) => ({
       ...INITIAL_PERSISTED,
-      activeTab: 'growth',
+      activeTab: 'mistakes',
+      practiceSubTab: 'print',
       selectedTimelineGrade: DEFAULT_PROFILE.currentGrade,
       selectedKnowledgeSystem: '小学数学-高思',
       mistakeFilters: { ...DEFAULT_MISTAKE_FILTERS },
@@ -408,7 +413,8 @@ export const useAppStore = create<AppState>()(
           isAISettingsOpen: false,
           isMobileDrawerOpen: false,
           lastOrganizeReport: null,
-          activeTab: 'growth',
+          activeTab: 'mistakes',
+          practiceSubTab: 'print',
           aiConfig: {
             ...state.aiConfig,
             cloudSessionToken: '',
@@ -422,14 +428,31 @@ export const useAppStore = create<AppState>()(
       },
 
       setActiveTab: (tab) => {
-        set((state) => ({
-          activeTab: tab,
+        set((state) => {
+          if (tab === 'print' || tab === 'quiz') {
+            return {
+              activeTab: 'practice' as NavTab,
+              practiceSubTab: tab,
+              isMobileDrawerOpen: false,
+            };
+          }
+          return {
+            activeTab: tab,
+            isMobileDrawerOpen: false,
+            selectedTimelineGrade:
+              tab === 'growth'
+                ? state.userProfile.currentGrade
+                : state.selectedTimelineGrade,
+          };
+        });
+      },
+
+      setPracticeSubTab: (sub) => {
+        set({
+          practiceSubTab: sub,
+          activeTab: 'practice',
           isMobileDrawerOpen: false,
-          selectedTimelineGrade:
-            tab === 'growth'
-              ? state.userProfile.currentGrade
-              : state.selectedTimelineGrade,
-        }));
+        });
       },
 
       setSelectedTimelineGrade: (grade) => {
@@ -753,7 +776,8 @@ export const useAppStore = create<AppState>()(
             mistakeIds: cleanIds,
             autoStartQuiz,
           },
-          activeTab: 'print',
+          activeTab: 'practice',
+          practiceSubTab: 'print',
           isMobileDrawerOpen: false,
         });
         get().pushToast(
@@ -795,7 +819,8 @@ export const useAppStore = create<AppState>()(
             subject: node.subject,
             module: node.module,
           },
-          activeTab: 'quiz',
+          activeTab: 'practice',
+          practiceSubTab: 'quiz',
           isMobileDrawerOpen: false,
         });
         get().pushToast(`已锁定检验考点「${node.name}」，即将进入 AI 闯关`, 'info');

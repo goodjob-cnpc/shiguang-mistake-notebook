@@ -20,8 +20,8 @@ import { GrowthView } from './views/GrowthView';
 import { MistakesView } from './views/MistakesView';
 import { SEED_MISTAKES } from './data/seed';
 import { InboxView } from './views/InboxView';
-import { QuizView } from './views/QuizView';
-import { PrintView } from './views/PrintView';
+import { SprintView } from './views/SprintView';
+import { PracticeView } from './views/PracticeView';
 import { QuickCaptureView } from './views/QuickCaptureView';
 import type { KnowledgeNode } from './types/schema';
 
@@ -396,16 +396,16 @@ export function App() {
 
   return (
     <AppShell>
-      {activeTab === 'growth' ? (
-        <GrowthView />
-      ) : activeTab === 'mistakes' ? (
+      {activeTab === 'mistakes' ? (
         <MistakesView />
       ) : activeTab === 'inbox' ? (
         <InboxView />
-      ) : activeTab === 'quiz' ? (
-        <QuizView />
+      ) : activeTab === 'sprint' ? (
+        <SprintView />
+      ) : activeTab === 'practice' ? (
+        <PracticeView />
       ) : (
-        <PrintView />
+        <GrowthView />
       )}
     </AppShell>
   );

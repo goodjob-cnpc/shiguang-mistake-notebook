@@ -386,7 +386,7 @@ export function SprintDiagnosticPanel({
 
     return (
       <div>
-        <div className="sticky top-0 z-20 bg-white border-b-2 border-card-border shadow-xs px-4 sm:px-6 py-3">
+        <div className="sticky top-[62px] lg:top-0 z-20 bg-white border-b-2 border-card-border shadow-xs px-4 sm:px-6 py-3 rounded-t-3xl">
           <div className="max-w-5xl mx-auto space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs sm:text-sm font-black text-slate-800">

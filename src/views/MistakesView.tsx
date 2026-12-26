@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Printer, ArrowLeft, RotateCcw, Tag, CheckSquare, Square, CalendarClock } from 'lucide-react';
+import { Printer, RotateCcw, Tag, CheckSquare, Square, CalendarClock } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import {
   ALL_GRADES,
@@ -154,14 +154,6 @@ export function MistakesView() {
               <span>今日复习卷（{dueMistakes.length}）</span>
             </TactileButton>
           )}
-          <TactileButton
-            variant="surface"
-            onClick={() => setActiveTab('growth')}
-            className="flex-1 sm:flex-none"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>成长里程</span>
-          </TactileButton>
           <TactileButton
             variant="primary"
             onClick={() => setActiveTab('print')}

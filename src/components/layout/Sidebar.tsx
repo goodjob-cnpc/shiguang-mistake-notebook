@@ -1,8 +1,8 @@
 import {
   Map,
   Target,
-  Inbox,
-  Sparkles,
+  Camera,
+  BookMarked,
   Printer,
   Star,
   Pencil,
@@ -17,7 +17,6 @@ import {
 import { useAppStore } from '../../store/useAppStore';
 import { formatGradeDisplay, type NavTab } from '../../types/schema';
 import { resolveAccountTheme } from '../../utils/userIdentity';
-import { getDueMistakes } from '../../services/reviewQueue';
 import { XiaoSiFox } from '../mascot/XiaoSiFox';
 import { AvatarBadge } from '../mascot/AvatarBadge';
 
@@ -26,15 +25,15 @@ export interface NavItemConfig {
   label: string;
   shortLabel: string;
   icon: LucideIcon;
-  badgeType?: 'mistakes' | 'inbox' | 'quiz' | 'print';
+  badgeType?: 'mistakes' | 'inbox';
 }
 
 export const NAV_ITEMS: NavItemConfig[] = [
-  { id: 'growth', label: '成长里程', shortLabel: '成长', icon: Map },
-  { id: 'mistakes', label: '错题与诊断', shortLabel: '错题', icon: Target, badgeType: 'mistakes' },
-  { id: 'inbox', label: '多端收集箱', shortLabel: '收集', icon: Inbox, badgeType: 'inbox' },
-  { id: 'quiz', label: 'AI 闯关出题', shortLabel: '闯关', icon: Sparkles, badgeType: 'quiz' },
-  { id: 'print', label: '智能组卷与打印', shortLabel: '打印', icon: Printer, badgeType: 'print' },
+  { id: 'mistakes', label: '错题本', shortLabel: '错题', icon: Target, badgeType: 'mistakes' },
+  { id: 'inbox', label: '拍照收集', shortLabel: '收集', icon: Camera, badgeType: 'inbox' },
+  { id: 'sprint', label: '考前冲刺', shortLabel: '冲刺', icon: BookMarked },
+  { id: 'practice', label: '组卷与闯关', shortLabel: '练习', icon: Printer },
+  { id: 'growth', label: '成长档案', shortLabel: '档案', icon: Map },
 ];
 
 export function Sidebar() {
@@ -52,7 +51,6 @@ export function Sidebar() {
   const inboxItems = useAppStore((s) => s.inboxItems);
 
   const pendingMistakeCount = mistakes.filter((m) => m.status === 'pending').length;
-  const dueTodayCount = getDueMistakes(mistakes).length;
   const accountTheme = resolveAccountTheme(authUser, userProfile);
   const syncBadge =
     cloudSyncStatus === 'syncing'
@@ -73,20 +71,6 @@ export function Sidebar() {
       return (
         <span className="px-2 py-0.5 rounded-xl bg-pending-light text-pending-dark text-[11px] font-black">
           {inboxItems.length}
-        </span>
-      );
-    }
-    if (type === 'quiz') {
-      return (
-        <span className="px-2 py-0.5 rounded-xl bg-advanced-light text-advanced-dark text-[10px] font-black">
-          AI
-        </span>
-      );
-    }
-    if (type === 'print') {
-      return (
-        <span className="px-2 py-0.5 rounded-xl bg-brand-light text-brand-dark text-[10px] font-black">
-          A4
         </span>
       );
     }
@@ -189,13 +173,6 @@ export function Sidebar() {
               <span className="truncate">{userProfile.school}</span>
             </div>
 
-            {dueTodayCount > 0 && (
-              <div className="mt-2 px-2.5 py-1 rounded-xl bg-danger-light/90 border border-danger/25 text-[11px] font-black text-danger flex items-center justify-between">
-                <span>⏰ 今日到期复习</span>
-                <span>{dueTodayCount} 题</span>
-              </div>
-            )}
-
             {userProfile.advancedTopics.length > 0 && (
               <div className="mt-2 flex flex-wrap gap-1">
                 {userProfile.advancedTopics.slice(0, 3).map((topic) => (
@@ -236,10 +213,9 @@ export function Sidebar() {
                   type="button"
                   onClick={() => setActiveTab(item.id)}
                   className={[
-                    'w-full min-h-[44px] flex items-center justify-between px-3 py-2.5 rounded-2xl border-2 text-sm font-extrabold transition cursor-pointer',
-                    'active:translate-y-[1px]',
+                    'w-full min-h-[42px] flex items-center justify-between px-3 py-2 rounded-2xl border text-sm font-extrabold transition cursor-pointer',
                     active
-                      ? 'bg-brand-light border-brand border-b-4 text-brand-dark'
+                      ? 'bg-brand-light border-brand/40 text-brand-dark font-black'
                       : 'bg-white border-transparent text-slate-600 hover:bg-canvas hover:border-card-border',
                   ].join(' ')}
                 >
@@ -293,16 +269,6 @@ export function Sidebar() {
                 切换退出
               </button>
             </div>
-          </div>
-
-          <div className="p-3.5 rounded-3xl bg-brand-light/70 border-2 border-brand/20">
-            <div className="flex items-center gap-2 mb-1">
-              <XiaoSiFox size={22} mood="happy" />
-              <span className="text-xs font-black text-brand-dark">小思狐鼓励站</span>
-            </div>
-            <p className="text-[11px] font-semibold text-slate-600 leading-relaxed">
-              {userProfile.motto}
-            </p>
           </div>
         </div>
       </aside>

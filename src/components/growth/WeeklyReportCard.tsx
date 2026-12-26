@@ -70,7 +70,7 @@ export function WeeklyReportCard() {
     <>
       <section
         aria-label="家长周报概览"
-        className="bg-white rounded-3xl p-5 sm:p-6 border-2 border-brand/35 border-b-4 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+        className="bg-white rounded-3xl p-5 sm:p-6 border border-card-border shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-4"
       >
         <div className="space-y-2.5 min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">

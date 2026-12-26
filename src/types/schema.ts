@@ -33,7 +33,11 @@ export type ErrorDimension = '方法' | '习惯' | '心理' | '审题';
 
 export type Subject = '数学' | '语文' | '英语' | '英语 KET/PET' | '物理' | '化学' | '科学';
 
-export type NavTab = 'growth' | 'mistakes' | 'inbox' | 'quiz' | 'print';
+export type NavTab = 'mistakes' | 'inbox' | 'sprint' | 'practice' | 'growth';
+
+export type PracticeSubTab = 'print' | 'quiz';
+
+export type NavTabTarget = NavTab | PracticeSubTab;
 
 export interface GradeMeta {
   grade: Grade;

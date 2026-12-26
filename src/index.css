@@ -180,22 +180,7 @@
     margin: 0 !important;
   }
 
-  /* 冲刺考点手册独立省墨打印：不干扰 A4 错题卷与家长周报打印 */
-  body.printing-sprint-guide #root {
-    display: none !important;
-  }
-
-  body.printing-sprint-guide #sprint-guide-print-root {
-    display: block !important;
-    position: static !important;
-    inset: auto !important;
-    background: #ffffff !important;
-    padding: 0 !important;
-    margin: 0 !important;
-    overflow: visible !important;
-    max-height: none !important;
-  }
-
+  /* 冲刺考点手册原生页面省墨打印：直接隐藏 .no-print 元素，不影响周报/快刷/听写独立打印 */
   body.printing-sprint-guide #sprint-guide-print-panel {
     display: block !important;
     border: none !important;
