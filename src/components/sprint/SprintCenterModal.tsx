@@ -4,11 +4,15 @@ import {
   AlertTriangle,
   BookMarked,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
   Flame,
   GraduationCap,
   HelpCircle,
   Loader2,
+  Maximize2,
+  Minimize2,
   PenTool,
   Printer,
   Sparkles,
@@ -113,6 +117,8 @@ export function SprintCenterModal({
 
   const [activeGuideId, setActiveGuideId] = useState<string>('');
   const [activeTab, setActiveTab] = useState<SprintModalTab>('guide');
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showConfigForm, setShowConfigForm] = useState(() => sprintGuides.length === 0);
   const [sectionFilter, setSectionFilter] = useState<string>('全部');
   const [freqFilter, setFreqFilter] = useState<'all' | ExamFrequency>('all');
   const [masteryFilter, setMasteryFilter] = useState<'all' | SprintPointMastery>('all');
@@ -121,7 +127,10 @@ export function SprintCenterModal({
   useEffect(() => {
     if (!open) return;
     setActiveTab(initialTab ?? 'guide');
-  }, [open, initialTab]);
+    if (sprintGuides.length === 0) {
+      setShowConfigForm(true);
+    }
+  }, [open, initialTab, sprintGuides.length]);
 
   useEffect(() => {
     if (!open) return;
@@ -184,6 +193,7 @@ export function SprintCenterModal({
       if (!wasEmpty && activeTab === 'guide') {
         setActiveTab('guide');
       }
+      setShowConfigForm(false);
       setSectionFilter('全部');
       setFreqFilter('all');
       setMasteryFilter('all');
@@ -217,118 +227,65 @@ export function SprintCenterModal({
         role="dialog"
         aria-modal="true"
         aria-label="期末冲刺复习中心"
-        className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-2.5 sm:p-5 overflow-y-auto"
+        className={
+          isFullscreen
+            ? 'fixed inset-0 z-50 bg-white flex flex-col p-0'
+            : 'fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-2.5 sm:p-4 overflow-y-auto'
+        }
         onClick={(e) => {
-          if (e.target === e.currentTarget) onClose();
+          if (!isFullscreen && e.target === e.currentTarget) onClose();
         }}
       >
         <div
           id="sprint-guide-print-panel"
-          className="w-full max-w-5xl bg-white rounded-3xl border-2 border-card-border shadow-2xl overflow-hidden max-h-[93vh] flex flex-col animate-pop"
+          className={
+            isFullscreen
+              ? 'w-full h-full max-w-none max-h-none bg-white rounded-none border-0 shadow-none overflow-hidden flex flex-col'
+              : 'w-full max-w-6xl bg-white rounded-3xl border-2 border-card-border shadow-2xl overflow-hidden h-[92vh] flex flex-col animate-pop'
+          }
         >
-          {/* 顶部标题栏 */}
-          <div className="px-5 sm:px-6 py-4 bg-gradient-to-r from-brand to-advanced text-white flex items-start justify-between gap-4 shrink-0">
+          {/* 顶部标题栏（紧凑） */}
+          <div className="px-4 sm:px-6 py-3 bg-gradient-to-r from-brand to-advanced text-white flex items-center justify-between gap-3 shrink-0">
             <div className="min-w-0">
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/20 text-[11px] font-black">
-                <BookMarked className="w-3.5 h-3.5" />
-                考前 / 阶段冲刺复习中心
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/20 text-[10px] font-black shrink-0">
+                  <BookMarked className="w-3 h-3" />
+                  考前 / 阶段冲刺复习中心
+                </span>
+                <h2 className="text-base sm:text-lg font-black tracking-tight truncate">
+                  {activeGuide ? activeGuide.title : '教材高频考点手册 & AI 对症精讲'}
+                </h2>
               </div>
-              <h2 className="text-lg sm:text-xl font-black mt-1.5 tracking-tight">
-                {activeGuide ? activeGuide.title : '教材高频考点手册 & AI 对症精讲'}
-              </h2>
-              <p className="text-xs font-semibold text-white/90 mt-0.5">
-                一学期教材浓缩成高/中/低频清单；点任意薄弱点立即开启「AI 精讲 + 3 道典型易错题」
-              </p>
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="关闭冲刺复习中心"
-              className="no-print w-9 h-9 rounded-2xl bg-white/20 hover:bg-white/30 flex items-center justify-center shrink-0 cursor-pointer transition"
-            >
-              <X className="w-5 h-5" />
-            </button>
+            <div className="no-print flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsFullscreen((v) => !v)}
+                aria-label={isFullscreen ? '退出全屏' : '全屏显示'}
+                className="h-9 px-2.5 rounded-2xl bg-white/20 hover:bg-white/30 inline-flex items-center gap-1.5 text-xs font-black cursor-pointer transition"
+              >
+                {isFullscreen ? (
+                  <Minimize2 className="w-4 h-4" />
+                ) : (
+                  <Maximize2 className="w-4 h-4" />
+                )}
+                <span className="hidden sm:inline">{isFullscreen ? '退出全屏' : '全屏'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="关闭冲刺复习中心"
+                className="w-9 h-9 rounded-2xl bg-white/20 hover:bg-white/30 flex items-center justify-center shrink-0 cursor-pointer transition"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
           </div>
 
-          {/* 生成配置栏（打印隐藏） */}
-          <div className="no-print px-5 sm:px-6 py-3.5 bg-canvas border-b border-card-border space-y-3 shrink-0">
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-              <select
-                value={grade}
-                onChange={(e) => setGrade(e.target.value as Grade)}
-                aria-label="选择年级"
-                className="min-h-[38px] rounded-xl border border-card-border bg-white px-2.5 text-xs font-bold text-slate-800"
-              >
-                {ALL_GRADES.map((g) => (
-                  <option key={g.grade} value={g.grade}>
-                    {g.label}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={term}
-                onChange={(e) => setTerm(e.target.value as SprintTerm)}
-                aria-label="选择学期"
-                className="min-h-[38px] rounded-xl border border-card-border bg-white px-2.5 text-xs font-bold text-slate-800"
-              >
-                <option value="上学期">上学期</option>
-                <option value="下学期">下学期</option>
-              </select>
-              <select
-                value={subject}
-                onChange={(e) => setSubject(e.target.value as Subject)}
-                aria-label="选择学科"
-                className="min-h-[38px] rounded-xl border border-card-border bg-white px-2.5 text-xs font-bold text-slate-800"
-              >
-                {SPRINT_SUBJECTS.map((s) => (
-                  <option key={s} value={s}>
-                    {s}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={edition}
-                onChange={(e) => setEdition(e.target.value)}
-                aria-label="选择教材版本"
-                className="min-h-[38px] rounded-xl border border-card-border bg-white px-2.5 text-xs font-bold text-slate-800"
-              >
-                {TEXTBOOK_EDITIONS.map((ed) => (
-                  <option key={ed} value={ed}>
-                    {ed}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={region}
-                onChange={(e) => setRegion(e.target.value)}
-                aria-label="选择地区考情"
-                className="min-h-[38px] rounded-xl border border-card-border bg-white px-2.5 text-xs font-bold text-slate-800"
-              >
-                {EXAM_REGIONS.map((rg) => (
-                  <option key={rg} value={rg}>
-                    {rg}
-                  </option>
-                ))}
-              </select>
-              <TactileButton
-                variant="primary"
-                size="sm"
-                disabled={generating}
-                onClick={() => void handleGenerate()}
-                className="min-h-[38px]"
-              >
-                {generating ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Sparkles className="w-4 h-4" />
-                )}
-                <span>{generating ? '生成中…' : '生成考点手册'}</span>
-              </TactileButton>
-            </div>
-
-            {/* 已保存手册切换栏 */}
-            {sprintGuides.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5">
+          {/* 已保存手册切换 & 可折叠生成配置栏（打印隐藏） */}
+          <div className="no-print px-4 sm:px-6 py-2.5 bg-canvas border-b border-card-border space-y-2.5 shrink-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                 {sprintGuides.map((g) => {
                   const active = activeGuide?.id === g.id;
                   return (
@@ -364,97 +321,201 @@ export function SprintCenterModal({
                     </div>
                   );
                 })}
+                {sprintGuides.length === 0 && (
+                  <span className="text-[11px] font-bold text-slate-500">
+                    选择教材与地区生成第一份考点手册
+                  </span>
+                )}
+              </div>
+              {sprintGuides.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowConfigForm((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white border border-card-border text-[11px] font-black text-slate-700 hover:border-brand/50 cursor-pointer shrink-0 transition"
+                >
+                  {showConfigForm ? (
+                    <>
+                      <ChevronUp className="w-3.5 h-3.5" />
+                      收起生成栏
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="w-3.5 h-3.5" />
+                      + 生成新手册
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+
+            {(showConfigForm || sprintGuides.length === 0) && (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 pt-1">
+                <select
+                  value={grade}
+                  onChange={(e) => setGrade(e.target.value as Grade)}
+                  aria-label="选择年级"
+                  className="min-h-[36px] rounded-xl border border-card-border bg-white px-2.5 text-xs font-bold text-slate-800"
+                >
+                  {ALL_GRADES.map((g) => (
+                    <option key={g.grade} value={g.grade}>
+                      {g.label}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={term}
+                  onChange={(e) => setTerm(e.target.value as SprintTerm)}
+                  aria-label="选择学期"
+                  className="min-h-[36px] rounded-xl border border-card-border bg-white px-2.5 text-xs font-bold text-slate-800"
+                >
+                  <option value="上学期">上学期</option>
+                  <option value="下学期">下学期</option>
+                </select>
+                <select
+                  value={subject}
+                  onChange={(e) => setSubject(e.target.value as Subject)}
+                  aria-label="选择学科"
+                  className="min-h-[36px] rounded-xl border border-card-border bg-white px-2.5 text-xs font-bold text-slate-800"
+                >
+                  {SPRINT_SUBJECTS.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={edition}
+                  onChange={(e) => setEdition(e.target.value)}
+                  aria-label="选择教材版本"
+                  className="min-h-[36px] rounded-xl border border-card-border bg-white px-2.5 text-xs font-bold text-slate-800"
+                >
+                  {TEXTBOOK_EDITIONS.map((ed) => (
+                    <option key={ed} value={ed}>
+                      {ed}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={region}
+                  onChange={(e) => setRegion(e.target.value)}
+                  aria-label="选择地区考情"
+                  className="min-h-[36px] rounded-xl border border-card-border bg-white px-2.5 text-xs font-bold text-slate-800"
+                >
+                  {EXAM_REGIONS.map((rg) => (
+                    <option key={rg} value={rg}>
+                      {rg}
+                    </option>
+                  ))}
+                </select>
+                <TactileButton
+                  variant="primary"
+                  size="sm"
+                  disabled={generating}
+                  onClick={() => void handleGenerate()}
+                  className="min-h-[36px]"
+                >
+                  {generating ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-4 h-4" />
+                  )}
+                  <span>{generating ? '生成中…' : '生成考点手册'}</span>
+                </TactileButton>
               </div>
             )}
           </div>
 
-          {/* 主内容滚动区 */}
-          <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4">
+          {/* 固定 4-Tab 切换栏（移出滚动区，打印隐藏） */}
+          {activeGuide && (
+            <div className="no-print shrink-0 bg-white border-b border-card-border px-4 sm:px-6 py-2 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveTab('guide')}
+                className={[
+                  'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-2xl text-xs font-black border-2 cursor-pointer transition',
+                  activeTab === 'guide'
+                    ? 'bg-brand text-white border-brand-dark shadow-xs'
+                    : 'bg-white text-slate-600 border-card-border hover:border-brand/40',
+                ].join(' ')}
+              >
+                <BookMarked className="w-4 h-4" />
+                高频考点手册
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('diagnostic')}
+                className={[
+                  'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-2xl text-xs font-black border-2 cursor-pointer transition',
+                  activeTab === 'diagnostic'
+                    ? 'bg-advanced text-white border-advanced-dark shadow-xs'
+                    : 'bg-white text-slate-600 border-card-border hover:border-advanced/40',
+                ].join(' ')}
+              >
+                <ClipboardCheck className="w-4 h-4" />
+                全考点体检（每点 3 题）
+                {(activeGuide.diagnosticReports?.length ?? 0) > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-white/25 text-[10px]">
+                    {activeGuide.diagnosticReports?.length}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('quicksheet')}
+                className={[
+                  'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-2xl text-xs font-black border-2 cursor-pointer transition',
+                  activeTab === 'quicksheet'
+                    ? 'bg-pending text-white border-pending-dark shadow-xs'
+                    : 'bg-white text-slate-600 border-card-border hover:border-pending/50',
+                ].join(' ')}
+              >
+                <Zap className="w-4 h-4" />
+                10 分钟单元快刷卷
+                {(activeGuide.quickSheets?.length ?? 0) > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-white/25 text-[10px]">
+                    {activeGuide.quickSheets?.length}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('dictation')}
+                className={[
+                  'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-2xl text-xs font-black border-2 cursor-pointer transition',
+                  activeTab === 'dictation'
+                    ? 'bg-mastered text-white border-mastered-dark shadow-xs'
+                    : 'bg-white text-slate-600 border-card-border hover:border-mastered/50',
+                ].join(' ')}
+              >
+                <PenTool className="w-4 h-4" />
+                字词 / 单词听写工坊
+                {(activeGuide.dictationSheets?.length ?? 0) > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-white/25 text-[10px]">
+                    {activeGuide.dictationSheets?.length}
+                  </span>
+                )}
+              </button>
+            </div>
+          )}
+
+          {/* 主内容滚动区（无外层 padding，确保子组件 sticky top-0 零缝隙贴顶） */}
+          <div className="flex-1 overflow-y-auto relative">
             {!activeGuide ? (
-              <div className="rounded-3xl bg-brand-light/45 border-2 border-dashed border-brand/30 p-10 text-center space-y-3">
-                <GraduationCap className="w-12 h-12 text-brand mx-auto" />
-                <h3 className="text-base font-black text-slate-800">
-                  还没有生成高频考点复习手册
-                </h3>
-                <p className="text-xs font-semibold text-slate-500 max-w-md mx-auto leading-relaxed">
-                  {activeTab !== 'guide'
-                    ? `先点击上方「生成考点手册」初始化本学期教材，完成后将自动进入「${SPRINT_TAB_LABELS[activeTab]}」。`
-                    : '选择上方「年级 / 学期 / 学科 / 教材版本 / 地区考情」后点击「生成考点手册」，即可生成语文六大专属板块或数学/理科高·中·低频三档导航手册，并永久云端缓存在当前账号下。'}
-                </p>
+              <div className="p-4 sm:p-6 max-w-6xl mx-auto">
+                <div className="rounded-3xl bg-brand-light/45 border-2 border-dashed border-brand/30 p-10 text-center space-y-3">
+                  <GraduationCap className="w-12 h-12 text-brand mx-auto" />
+                  <h3 className="text-base font-black text-slate-800">
+                    还没有生成高频考点复习手册
+                  </h3>
+                  <p className="text-xs font-semibold text-slate-500 max-w-md mx-auto leading-relaxed">
+                    {activeTab !== 'guide'
+                      ? `先点击上方「生成考点手册」初始化本学期教材，完成后将自动进入「${SPRINT_TAB_LABELS[activeTab]}」。`
+                      : '选择上方「年级 / 学期 / 学科 / 教材版本 / 地区考情」后点击「生成考点手册」，即可生成语文六大专属板块或数学/理科高·中·低频三档导航手册，并永久云端缓存在当前账号下。'}
+                  </p>
+                </div>
               </div>
             ) : (
               <>
-                {/* 4-Tab 切换栏（打印隐藏） */}
-                <div className="no-print flex flex-wrap items-center gap-2 border-b border-card-border pb-3">
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('guide')}
-                    className={[
-                      'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-black border-2 cursor-pointer transition',
-                      activeTab === 'guide'
-                        ? 'bg-brand text-white border-brand-dark shadow-xs'
-                        : 'bg-white text-slate-600 border-card-border hover:border-brand/40',
-                    ].join(' ')}
-                  >
-                    <BookMarked className="w-4 h-4" />
-                    高频考点手册
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('diagnostic')}
-                    className={[
-                      'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-black border-2 cursor-pointer transition',
-                      activeTab === 'diagnostic'
-                        ? 'bg-advanced text-white border-advanced-dark shadow-xs'
-                        : 'bg-white text-slate-600 border-card-border hover:border-advanced/40',
-                    ].join(' ')}
-                  >
-                    <ClipboardCheck className="w-4 h-4" />
-                    全考点体检（每点 3 题）
-                    {(activeGuide.diagnosticReports?.length ?? 0) > 0 && (
-                      <span className="px-1.5 py-0.5 rounded-full bg-white/25 text-[10px]">
-                        {activeGuide.diagnosticReports?.length}
-                      </span>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('quicksheet')}
-                    className={[
-                      'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-black border-2 cursor-pointer transition',
-                      activeTab === 'quicksheet'
-                        ? 'bg-pending text-white border-pending-dark shadow-xs'
-                        : 'bg-white text-slate-600 border-card-border hover:border-pending/50',
-                    ].join(' ')}
-                  >
-                    <Zap className="w-4 h-4" />
-                    10 分钟单元快刷卷
-                    {(activeGuide.quickSheets?.length ?? 0) > 0 && (
-                      <span className="px-1.5 py-0.5 rounded-full bg-white/25 text-[10px]">
-                        {activeGuide.quickSheets?.length}
-                      </span>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('dictation')}
-                    className={[
-                      'inline-flex items-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-black border-2 cursor-pointer transition',
-                      activeTab === 'dictation'
-                        ? 'bg-mastered text-white border-mastered-dark shadow-xs'
-                        : 'bg-white text-slate-600 border-card-border hover:border-mastered/50',
-                    ].join(' ')}
-                  >
-                    <PenTool className="w-4 h-4" />
-                    字词 / 单词听写工坊
-                    {(activeGuide.dictationSheets?.length ?? 0) > 0 && (
-                      <span className="px-1.5 py-0.5 rounded-full bg-white/25 text-[10px]">
-                        {activeGuide.dictationSheets?.length}
-                      </span>
-                    )}
-                  </button>
-                </div>
-
                 {activeTab === 'diagnostic' && (
                   <SprintDiagnosticPanel
                     key={`diag_${activeGuide.id}`}
@@ -464,21 +525,25 @@ export function SprintCenterModal({
                 )}
 
                 {activeTab === 'quicksheet' && (
-                  <SprintQuickSheetPanel
-                    key={`qs_${activeGuide.id}`}
-                    guide={activeGuide}
-                  />
+                  <div className="p-4 sm:p-6 max-w-6xl mx-auto">
+                    <SprintQuickSheetPanel
+                      key={`qs_${activeGuide.id}`}
+                      guide={activeGuide}
+                    />
+                  </div>
                 )}
 
                 {activeTab === 'dictation' && (
-                  <SprintDictationPanel
-                    key={`dict_${activeGuide.id}`}
-                    guide={activeGuide}
-                  />
+                  <div className="p-4 sm:p-6 max-w-6xl mx-auto">
+                    <SprintDictationPanel
+                      key={`dict_${activeGuide.id}`}
+                      guide={activeGuide}
+                    />
+                  </div>
                 )}
 
                 {activeTab === 'guide' && (
-                  <>
+                  <div className="p-4 sm:p-6 max-w-6xl mx-auto space-y-4">
                     {/* 手册摘要 & 统计 */}
                 <div className="rounded-2xl bg-canvas border border-card-border p-4 space-y-2.5 print-avoid-break">
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -693,7 +758,7 @@ export function SprintCenterModal({
                     </div>
                   )}
                 </div>
-                  </>
+                  </div>
                 )}
               </>
             )}

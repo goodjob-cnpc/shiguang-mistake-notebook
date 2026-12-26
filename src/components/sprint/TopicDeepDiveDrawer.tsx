@@ -5,6 +5,8 @@ import {
   CheckCircle2,
   Lightbulb,
   Loader2,
+  Maximize2,
+  Minimize2,
   PlusCircle,
   RefreshCw,
   Sparkles,
@@ -39,6 +41,7 @@ export function TopicDeepDiveDrawer({ guide, item, onClose }: TopicDeepDiveDrawe
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [loading, setLoading] = useState(false);
+  const [isWide, setIsWide] = useState(false);
   const [selectedAnswers, setSelectedAnswers] = useState<Record<string, string>>({});
   const [checkedIds, setCheckedIds] = useState<Record<string, boolean>>({});
   const [addedIds, setAddedIds] = useState<Record<string, boolean>>({});
@@ -91,7 +94,9 @@ export function TopicDeepDiveDrawer({ guide, item, onClose }: TopicDeepDiveDrawe
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-2xl bg-white h-full shadow-2xl flex flex-col animate-fade-up">
+      <div
+        className={`w-full ${isWide ? 'max-w-5xl' : 'max-w-2xl'} bg-white h-full shadow-2xl flex flex-col animate-fade-up transition-[max-width] duration-200`}
+      >
         {/* 头部 */}
         <div className="px-5 py-4 bg-gradient-to-r from-advanced to-brand text-white flex items-start justify-between gap-3 shrink-0">
           <div className="min-w-0">
@@ -101,14 +106,29 @@ export function TopicDeepDiveDrawer({ guide, item, onClose }: TopicDeepDiveDrawe
             </div>
             <h3 className="text-lg font-black mt-1.5 leading-snug">{item.title}</h3>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭对症精讲"
-            className="w-9 h-9 rounded-2xl bg-white/20 hover:bg-white/30 flex items-center justify-center shrink-0 cursor-pointer transition"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsWide((v) => !v)}
+              aria-label={isWide ? '还原抽屉宽度' : '加宽显示'}
+              className="h-9 px-2.5 rounded-2xl bg-white/20 hover:bg-white/30 inline-flex items-center gap-1 text-xs font-black cursor-pointer transition"
+            >
+              {isWide ? (
+                <Minimize2 className="w-4 h-4" />
+              ) : (
+                <Maximize2 className="w-4 h-4" />
+              )}
+              <span className="hidden sm:inline">{isWide ? '还原' : '加宽'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="关闭对症精讲"
+              className="w-9 h-9 rounded-2xl bg-white/20 hover:bg-white/30 flex items-center justify-center shrink-0 cursor-pointer transition"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* 内容区 */}

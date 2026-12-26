@@ -229,7 +229,7 @@ export function SprintDiagnosticPanel({
   // Stage A: 选题
   if (stage === 'select') {
     return (
-      <div className="space-y-4">
+      <div className="p-4 sm:p-6 max-w-5xl mx-auto space-y-4">
         <div className="rounded-2xl bg-brand-light/45 border border-brand/25 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="space-y-1">
             <h3 className="text-sm sm:text-base font-black text-slate-800 flex items-center gap-1.5">
@@ -385,31 +385,34 @@ export function SprintDiagnosticPanel({
       activeQuestions.length > 0 ? Math.round((answeredCount / activeQuestions.length) * 100) : 0;
 
     return (
-      <div className="space-y-4">
-        <div className="rounded-2xl bg-canvas border border-card-border p-4 space-y-2.5 sticky top-0 z-10">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs sm:text-sm font-black text-slate-800">
-              正在进行全考点体检：已作答 {answeredCount} / {activeQuestions.length} 题
-              {uncertainIds.length > 0 && (
-                <span className="ml-2 text-pending-dark">· 标记拿不准 {uncertainIds.length} 题</span>
-              )}
+      <div>
+        <div className="sticky top-0 z-20 bg-white border-b-2 border-card-border shadow-xs px-4 sm:px-6 py-3">
+          <div className="max-w-5xl mx-auto space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs sm:text-sm font-black text-slate-800">
+                正在进行全考点体检：已作答 {answeredCount} / {activeQuestions.length} 题
+                {uncertainIds.length > 0 && (
+                  <span className="ml-2 text-pending-dark">· 标记拿不准 {uncertainIds.length} 题</span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setStage('select')}
+                className="text-xs font-black text-slate-500 hover:text-slate-800 cursor-pointer"
+              >
+                返回重新选题
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setStage('select')}
-              className="text-xs font-black text-slate-500 hover:text-slate-800 cursor-pointer"
-            >
-              返回重新选题
-            </button>
-          </div>
-          <div className="h-2 rounded-full bg-slate-200 overflow-hidden">
-            <div
-              className="h-full bg-brand rounded-full transition-all"
-              style={{ width: `${progressPct}%` }}
-            />
+            <div className="h-2 rounded-full bg-slate-200 overflow-hidden">
+              <div
+                className="h-full bg-brand rounded-full transition-all"
+                style={{ width: `${progressPct}%` }}
+              />
+            </div>
           </div>
         </div>
 
+        <div className="p-4 sm:p-6 max-w-5xl mx-auto space-y-4">
         {activeFallbackReason && (
           <div className="rounded-2xl bg-amber-50 border border-amber-200 px-3.5 py-2 text-[11px] font-semibold text-amber-900">
             降级提示：{activeFallbackReason}
@@ -501,6 +504,7 @@ export function SprintDiagnosticPanel({
             <span>交卷生成红绿体检报告</span>
           </TactileButton>
         </div>
+        </div>
       </div>
     );
   }
@@ -518,7 +522,7 @@ export function SprintDiagnosticPanel({
   }).length;
 
   return (
-    <div className="space-y-4">
+    <div className="p-4 sm:p-6 max-w-5xl mx-auto space-y-4">
       {/* 报告总览 */}
       <div className="rounded-2xl bg-gradient-to-br from-brand-light/70 via-white to-mastered-light/60 border-2 border-brand/25 p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
