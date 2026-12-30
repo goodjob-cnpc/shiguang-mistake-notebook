@@ -283,13 +283,25 @@ export function isMistakeDueToday(
   return state.nextReviewDate <= today;
 }
 
-/** 获取今日到期错题清单（按最逾期优先 → 连续答对次数少优先 → 创建时间早优先） */
+/** 识别尚未识别出完整题干/答案的「待补标」占位题，避免混入复习队列与组卷考试 */
+export function isIncompletePlaceholderMistake(
+  mistake: Pick<Mistake, 'questionText' | 'correctAnswer' | 'needsTagging'>,
+): boolean {
+  const q = String(mistake.questionText ?? '').trim();
+  const a = String(mistake.correctAnswer ?? '').trim();
+  if (/待\s*AI\s*识别|待补充题干|已上传原卷图片/.test(q)) return true;
+  if (/待核对补标|待补标/.test(a)) return true;
+  if (mistake.needsTagging && q.length < 15) return true;
+  return false;
+}
+
+/** 获取今日到期错题清单（按最逾期优先 → 连续答对次数少优先 → 创建时间早优先，自动跳过占位题） */
 export function getDueMistakes(
   mistakes: Mistake[],
   today = getLocalTodayIso(),
 ): Mistake[] {
   return mistakes
-    .filter((m) => isMistakeDueToday(m, today))
+    .filter((m) => isMistakeDueToday(m, today) && !isIncompletePlaceholderMistake(m))
     .sort((a, b) => {
       const sa = ensureReviewState(a, today);
       const sb = ensureReviewState(b, today);

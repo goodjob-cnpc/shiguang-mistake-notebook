@@ -9,9 +9,12 @@ import type { BlindspotQuestion } from '../data/blindspotBank';
 import {
   ensureReviewState,
   getLocalTodayIso,
+  isIncompletePlaceholderMistake,
   isMistakeCleared,
   isMistakeDueToday,
 } from './reviewQueue.ts';
+
+export { isIncompletePlaceholderMistake };
 
 export type PaperSubjectFilter = '全部' | Subject;
 
@@ -279,10 +282,14 @@ export function assembleSmartPaper({
   const subjectMistakes = mistakes.filter((m) =>
     matchesPaperSubject(m.subject, subjectFilter),
   );
+  const validSubjectMistakes = subjectMistakes.filter(
+    (m) => !isIncompletePlaceholderMistake(m),
+  );
+  const skippedPlaceholderCount = subjectMistakes.length - validSubjectMistakes.length;
   // 已核销（Cleared）错题默认不进入自动组卷原题池；未核销错题按「今日到期/越逾期越优先」排序
   const eligiblePoolMistakes = includeClearedInPool
-    ? subjectMistakes
-    : subjectMistakes.filter((m) => !isMistakeCleared(m));
+    ? validSubjectMistakes
+    : validSubjectMistakes.filter((m) => !isMistakeCleared(m));
 
   const orderedSubjectMistakes = [...eligiblePoolMistakes].sort((a, b) => {
     const clearedA = isMistakeCleared(a) ? 1 : 0;
@@ -307,11 +314,19 @@ export function assembleSmartPaper({
   const subjectLabel = subjectFilter === '全部' ? '当前错题库' : `「${subjectFilter}」`;
   const warnings: PaperSectionWarning[] = [];
 
+  if (skippedPlaceholderCount > 0) {
+    warnings.push({
+      section: 'original',
+      shortBy: 0,
+      message: `已自动跳过 ${skippedPlaceholderCount} 道尚未识别题干的「待补标」占位题，请先在错题本补全后再组卷。`,
+    });
+  }
+
   // 一、原题核销区
   let selectedMistakes: Mistake[];
   if (manualSelectedIds) {
     const idSet = new Set(manualSelectedIds);
-    selectedMistakes = subjectMistakes.filter((m) => idSet.has(m.id));
+    selectedMistakes = validSubjectMistakes.filter((m) => idSet.has(m.id));
   } else {
     selectedMistakes = orderedSubjectMistakes.slice(0, requested.original);
   }

@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import katex from 'katex';
+import { sanitizeMathText } from '../../services/latexSanitizer';
 
 interface MathTextProps {
   text: string;
@@ -15,7 +16,8 @@ type Segment =
  * 将文本切分为普通文本、行内公式（$...$）与块级公式（$$...$$）
  * 普通文本严格以 React 纯文本节点渲染，公式通过 KaTeX renderToString 输出
  */
-function parseMathSegments(input: string): Segment[] {
+function parseMathSegments(rawInput: string): Segment[] {
+  const input = sanitizeMathText(rawInput);
   const segments: Segment[] = [];
   const pattern = /(\$\$[\s\S]+?\$\$|\$[^$\n]+?\$)/g;
   let lastIndex = 0;

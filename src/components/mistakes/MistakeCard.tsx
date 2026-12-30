@@ -14,6 +14,8 @@ import {
   Rocket,
   RotateCcw,
   Tag,
+  Trash2,
+  Pencil,
   CalendarClock,
 } from 'lucide-react';
 import { useAppStore } from '../../store/useAppStore';
@@ -56,18 +58,22 @@ export function MistakeCard({ mistake, onPreviewOriginal }: MistakeCardProps) {
   const toggleMistakeStatus = useAppStore((s) => s.toggleMistakeStatus);
   const recordMistakeReviewResult = useAppStore((s) => s.recordMistakeReviewResult);
   const updateMistakeTags = useAppStore((s) => s.updateMistakeTags);
+  const deleteMistake = useAppStore((s) => s.deleteMistake);
   const selectedPrintMistakeIds = useAppStore((s) => s.selectedPrintMistakeIds);
   const togglePrintMistake = useAppStore((s) => s.togglePrintMistake);
 
   const [variantsExpanded, setVariantsExpanded] = useState(false);
   const [revealedAnswers, setRevealedAnswers] = useState<Record<number, boolean>>({});
   const [editingTags, setEditingTags] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [tagGrade, setTagGrade] = useState<Grade>(mistake.grade);
   const [tagSubject, setTagSubject] = useState<Subject>(mistake.subject);
   const [tagDimension, setTagDimension] = useState<ErrorDimension>(mistake.errorDimension);
   const [tagLabel, setTagLabel] = useState(
     mistake.errorTag === '待补标' ? '' : mistake.errorTag,
   );
+  const [editAnswer, setEditAnswer] = useState(mistake.correctAnswer);
+  const [editQuestion, setEditQuestion] = useState(mistake.questionText);
 
   const isMastered = isMistakeCleared(mistake);
   const reviewBadge = formatReviewScheduleBadge(mistake);
@@ -168,23 +174,55 @@ export function MistakeCard({ mistake, onPreviewOriginal }: MistakeCardProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {mistake.needsTagging && (
-            <TactileButton
-              variant="warning"
-              size="sm"
-              onClick={() => {
-                setTagGrade(mistake.grade);
-                setTagSubject(mistake.subject);
-                setTagDimension(mistake.errorDimension);
-                setTagLabel(mistake.errorTag === '待补标' ? '' : mistake.errorTag);
-                setEditingTags((v) => !v);
-              }}
-              className="min-h-[40px]"
-            >
+          <TactileButton
+            variant={mistake.needsTagging ? 'warning' : 'surface'}
+            size="sm"
+            onClick={() => {
+              setTagGrade(mistake.grade);
+              setTagSubject(mistake.subject);
+              setTagDimension(mistake.errorDimension);
+              setTagLabel(mistake.errorTag === '待补标' ? '' : mistake.errorTag);
+              setEditAnswer(mistake.correctAnswer);
+              setEditQuestion(mistake.questionText);
+              setEditingTags((v) => !v);
+            }}
+            className="min-h-[40px]"
+          >
+            {mistake.needsTagging ? (
               <Tag className="w-3.5 h-3.5" />
-              <span>{editingTags ? '收起补标' : '快速补标'}</span>
-            </TactileButton>
-          )}
+            ) : (
+              <Pencil className="w-3.5 h-3.5" />
+            )}
+            <span>
+              {editingTags
+                ? '收起编辑'
+                : mistake.needsTagging
+                  ? '快速补标'
+                  : '编辑纠错'}
+            </span>
+          </TactileButton>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (!confirmDelete) {
+                setConfirmDelete(true);
+                window.setTimeout(() => setConfirmDelete(false), 4000);
+                return;
+              }
+              deleteMistake(mistake.id);
+            }}
+            className={[
+              'min-h-[40px] px-2.5 rounded-2xl border text-xs font-black inline-flex items-center gap-1 cursor-pointer transition',
+              confirmDelete
+                ? 'bg-danger text-white border-danger-dark'
+                : 'bg-white text-slate-500 border-card-border hover:text-danger hover:border-danger/40',
+            ].join(' ')}
+            aria-label={confirmDelete ? '确认移出该错题' : '误判移出'}
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>{confirmDelete ? '确认移出？' : '误判移出'}</span>
+          </button>
 
           <TactileButton
             variant={isInPrint ? 'primary' : 'surface'}
@@ -231,30 +269,39 @@ export function MistakeCard({ mistake, onPreviewOriginal }: MistakeCardProps) {
         </div>
       </div>
 
-      {/* 待补标醒目提醒与单题快速补标表单 */}
-      {mistake.needsTagging && (
-        <div className="rounded-2xl bg-amber-50 border-2 border-amber-300 p-3.5 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-amber-950">
-            <span>
-              🏷️ 先归档待补标：{mistake.taggingReason || '建议核对原图后补全学科、年级与错因'}
-            </span>
-            {!editingTags && (
-              <button
-                type="button"
-                onClick={() => setEditingTags(true)}
-                className="text-xs font-black text-brand-dark hover:underline cursor-pointer"
-              >
-                立即补标 →
-              </button>
-            )}
-          </div>
+      {/* 待补标醒目提醒与通用编辑纠错表单 */}
+      {(mistake.needsTagging || editingTags) && (
+        <div
+          className={[
+            'rounded-2xl border-2 p-3.5 space-y-2.5',
+            mistake.needsTagging
+              ? 'bg-amber-50 border-amber-300'
+              : 'bg-canvas border-card-border',
+          ].join(' ')}
+        >
+          {mistake.needsTagging && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-amber-950">
+              <span>
+                🏷️ 先归档待补标：{mistake.taggingReason || '建议核对原图后补全学科、年级与错因'}
+              </span>
+              {!editingTags && (
+                <button
+                  type="button"
+                  onClick={() => setEditingTags(true)}
+                  className="text-xs font-black text-brand-dark hover:underline cursor-pointer"
+                >
+                  立即补标 →
+                </button>
+              )}
+            </div>
+          )}
           {editingTags && (
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-1">
               <select
                 value={tagGrade}
                 onChange={(e) => setTagGrade(e.target.value as Grade)}
                 aria-label="补标年级"
-                className="min-h-[38px] rounded-xl border border-amber-300 bg-white px-2.5 text-xs font-bold text-slate-800"
+                className="min-h-[38px] rounded-xl border border-card-border bg-white px-2.5 text-xs font-bold text-slate-800"
               >
                 {ALL_GRADES.map((g) => (
                   <option key={g.grade} value={g.grade}>
@@ -266,7 +313,7 @@ export function MistakeCard({ mistake, onPreviewOriginal }: MistakeCardProps) {
                 value={tagSubject}
                 onChange={(e) => setTagSubject(e.target.value as Subject)}
                 aria-label="补标学科"
-                className="min-h-[38px] rounded-xl border border-amber-300 bg-white px-2.5 text-xs font-bold text-slate-800"
+                className="min-h-[38px] rounded-xl border border-card-border bg-white px-2.5 text-xs font-bold text-slate-800"
               >
                 {TAG_SUBJECT_OPTIONS.map((sub) => (
                   <option key={sub} value={sub}>
@@ -278,7 +325,7 @@ export function MistakeCard({ mistake, onPreviewOriginal }: MistakeCardProps) {
                 value={tagDimension}
                 onChange={(e) => setTagDimension(e.target.value as ErrorDimension)}
                 aria-label="补标错因维度"
-                className="min-h-[38px] rounded-xl border border-amber-300 bg-white px-2.5 text-xs font-bold text-slate-800"
+                className="min-h-[38px] rounded-xl border border-card-border bg-white px-2.5 text-xs font-bold text-slate-800"
               >
                 {TAG_DIMENSION_OPTIONS.map((d) => (
                   <option key={d} value={d}>
@@ -291,8 +338,26 @@ export function MistakeCard({ mistake, onPreviewOriginal }: MistakeCardProps) {
                 value={tagLabel}
                 onChange={(e) => setTagLabel(e.target.value)}
                 placeholder="短错因标签（如：漏看单位）"
-                className="min-h-[38px] rounded-xl border border-amber-300 bg-white px-2.5 text-xs font-bold text-slate-800"
+                className="min-h-[38px] rounded-xl border border-card-border bg-white px-2.5 text-xs font-bold text-slate-800"
               />
+              <div className="sm:col-span-4 space-y-2 pt-1">
+                <input
+                  type="text"
+                  value={editAnswer}
+                  onChange={(e) => setEditAnswer(e.target.value)}
+                  aria-label="修正参考答案"
+                  placeholder="修正参考答案（如：30 - 4x 或 6 小时）"
+                  className="w-full min-h-[38px] rounded-xl border border-card-border bg-white px-2.5 text-xs font-bold text-slate-800"
+                />
+                <textarea
+                  value={editQuestion}
+                  onChange={(e) => setEditQuestion(e.target.value)}
+                  rows={2}
+                  aria-label="修正题干"
+                  placeholder="补充或修正题干内容（选填）"
+                  className="w-full rounded-xl border border-card-border bg-white px-2.5 py-2 text-xs font-semibold text-slate-800 resize-y"
+                />
+              </div>
               <div className="sm:col-span-4 flex justify-end gap-2">
                 <button
                   type="button"
@@ -310,11 +375,13 @@ export function MistakeCard({ mistake, onPreviewOriginal }: MistakeCardProps) {
                       subject: tagSubject,
                       errorDimension: tagDimension,
                       errorTag: tagLabel.trim() || '已补标巩固',
+                      correctAnswer: editAnswer.trim() || undefined,
+                      questionText: editQuestion.trim() || undefined,
                     });
                     setEditingTags(false);
                   }}
                 >
-                  保存并完成补标
+                  保存修改
                 </TactileButton>
               </div>
             </div>

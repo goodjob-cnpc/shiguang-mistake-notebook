@@ -79,6 +79,8 @@ export interface MistakeTagPatch {
   errorDimension?: ErrorDimension;
   errorTag?: string;
   knowledgeNodeId?: string | null;
+  correctAnswer?: string;
+  questionText?: string;
 }
 
 export interface QuizTarget {
@@ -192,6 +194,7 @@ interface AppState extends PersistedSlice {
   ) => { newlyCleared: boolean; intervalDays: number; consecutiveCorrect: number } | null;
   updateMistakeTags: (mistakeId: string, patch: MistakeTagPatch) => void;
   batchUpdateMistakeTags: (mistakeIds: string[], patch: MistakeTagPatch) => void;
+  deleteMistake: (mistakeId: string) => void;
   togglePrintMistake: (mistakeId: string) => void;
   setSelectedPrintMistakeIds: (ids: string[]) => void;
   launchReviewPaperFromDue: (mistakeIds: string[], autoStartQuiz: boolean) => void;
@@ -707,6 +710,16 @@ export const useAppStore = create<AppState>()(
         get().batchUpdateMistakeTags([mistakeId], patch);
       },
 
+      deleteMistake: (mistakeId) => {
+        set((state) => ({
+          mistakes: state.mistakes.filter((m) => m.id !== mistakeId),
+          selectedPrintMistakeIds: state.selectedPrintMistakeIds.filter(
+            (id) => id !== mistakeId,
+          ),
+        }));
+        get().pushToast('已从错题本移出该题', 'info');
+      },
+
       batchUpdateMistakeTags: (mistakeIds, patch) => {
         if (mistakeIds.length === 0) return;
         const idSet = new Set(mistakeIds);
@@ -722,6 +735,14 @@ export const useAppStore = create<AppState>()(
             const nextTag = patch.errorTag?.trim() || (m.errorTag === '待补标' ? '已补标巩固' : m.errorTag);
             const nextKp =
               patch.knowledgeNodeId !== undefined ? patch.knowledgeNodeId : m.knowledgeNodeId;
+            const nextCorrectAnswer =
+              patch.correctAnswer !== undefined && patch.correctAnswer.trim()
+                ? patch.correctAnswer.trim()
+                : m.correctAnswer;
+            const nextQuestionText =
+              patch.questionText !== undefined && patch.questionText.trim()
+                ? patch.questionText.trim()
+                : m.questionText;
             return {
               ...m,
               grade: nextGrade,
@@ -730,6 +751,8 @@ export const useAppStore = create<AppState>()(
               errorDimension: nextDim,
               errorTag: nextTag,
               knowledgeNodeId: nextKp,
+              correctAnswer: nextCorrectAnswer,
+              questionText: nextQuestionText,
               needsTagging: false,
               taggingReason: undefined,
               updatedAt: today,

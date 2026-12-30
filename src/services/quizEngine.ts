@@ -18,6 +18,8 @@ import {
   getWorkerGeminiProxyUrl,
   normalizeGeminiModel,
 } from './aiEngine';
+import { isAnswerEquivalent } from './answerMatch';
+import { repairJsonLatexEscapes, sanitizeMathText } from './latexSanitizer';
 
 export interface QuizGenerateParams {
   targetGrade: Grade;
@@ -134,11 +136,11 @@ ${relevantNodes.map((n) => `${n.id}|${n.name}|${n.status}`).join('\n')}
       "type": "choice",
       "knowledgeNodeId": "对应节点id或null",
       "knowledgeNodeName": "考点名称",
-      "questionText": "题干，数学/理化公式统一用 KaTeX $...$ 包裹",
+      "questionText": "题干，数学/理化公式统一用 KaTeX $...$ 包裹（JSON 内双写反斜杠如 \\\\frac、\\\\div）",
       "options": ["A. ...", "B. ...", "C. ...", "D. ..."],
-      "answer": "choice 填 A/B/C/D；fill 填标准短答案；self_eval 填参考要点",
+      "analysis": "先写完整清晰的分步解析，再得出最终 answer（公式用 $...$）",
+      "answer": "choice 填 A/B/C/D；fill 填与 analysis 结论完全一致的标准短答案；self_eval 填参考要点",
       "acceptableAnswers": ["仅 fill 填写可接受同义答案数组"],
-      "analysis": "清晰分步解析（公式用 $...$）",
       "mnemonic": "1句避坑口诀"
     }
   ]
@@ -168,14 +170,14 @@ function hydrateQuizQuestions(
       knowledgeNodeId: matchedNode ? matchedNode.id : null,
       knowledgeNodeName:
         String(raw.knowledgeNodeName ?? matchedNode?.name ?? `${params.subject}综合考点`),
-      questionText: String(raw.questionText ?? '题目生成异常，请重试。'),
-      options: type === 'choice' ? options : undefined,
-      answer: String(raw.answer ?? ''),
+      questionText: sanitizeMathText(String(raw.questionText ?? '题目生成异常，请重试。')),
+      options: type === 'choice' ? options?.map((o) => sanitizeMathText(o)) : undefined,
+      answer: sanitizeMathText(String(raw.answer ?? '')),
       acceptableAnswers: Array.isArray(raw.acceptableAnswers)
-        ? raw.acceptableAnswers.map((a) => String(a))
+        ? raw.acceptableAnswers.map((a) => sanitizeMathText(String(a)))
         : undefined,
-      analysis: String(raw.analysis ?? '请结合知识点定义逐步检验。'),
-      mnemonic: String(raw.mnemonic ?? '审清题意再作答，一步一步更稳妥！'),
+      analysis: sanitizeMathText(String(raw.analysis ?? '请结合知识点定义逐步检验。')),
+      mnemonic: sanitizeMathText(String(raw.mnemonic ?? '审清题意再作答，一步一步更稳妥！')),
     };
   });
 }
@@ -295,7 +297,7 @@ export async function generateQuizQuestions(
         candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[];
       };
       const rawText = extractGeminiText(data);
-      const parsed = JSON.parse(stripJsonFence(rawText)) as {
+      const parsed = JSON.parse(repairJsonLatexEscapes(stripJsonFence(rawText))) as {
         questions?: Record<string, unknown>[];
       };
       if (Array.isArray(parsed.questions) && parsed.questions.length > 0) {
@@ -337,7 +339,7 @@ export async function generateQuizQuestions(
         choices?: { message?: { content?: string } }[];
       };
       const rawText = data.choices?.[0]?.message?.content ?? '';
-      const parsed = JSON.parse(stripJsonFence(rawText)) as {
+      const parsed = JSON.parse(repairJsonLatexEscapes(stripJsonFence(rawText))) as {
         questions?: Record<string, unknown>[];
       };
       if (Array.isArray(parsed.questions) && parsed.questions.length > 0) {
@@ -396,8 +398,13 @@ export function gradeQuizSubmission(
       if (matchedOpt) userDisplay = matchedOpt;
     } else if (q.type === 'fill') {
       const normalizedUser = normalizeAnswerText(rawVal);
-      const accepted = [q.answer, ...(q.acceptableAnswers ?? [])].map(normalizeAnswerText);
-      isCorrect = Boolean(normalizedUser && accepted.includes(normalizedUser));
+      const candidates = [q.answer, ...(q.acceptableAnswers ?? [])];
+      const accepted = candidates.map(normalizeAnswerText);
+      isCorrect = Boolean(
+        rawVal &&
+          (accepted.includes(normalizedUser) ||
+            candidates.some((cand) => isAnswerEquivalent(rawVal, cand))),
+      );
     } else {
       isCorrect = Boolean(entry?.selfEvalCorrect);
       userDisplay = rawVal

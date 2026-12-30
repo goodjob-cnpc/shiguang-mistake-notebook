@@ -22,6 +22,8 @@ import {
   extractBase64FromDataUrl,
 } from '../utils/imageUtils';
 import { createInitialReviewState } from './reviewQueue';
+import { reconcileOrganizedResult } from './answerMatch';
+import { repairJsonLatexEscapes, sanitizeMathText } from './latexSanitizer';
 import {
   buildNeedsTaggingMistake,
   shouldMarkNeedsTagging,
@@ -206,8 +208,9 @@ ${kpSummary}
       "questions": [
         {
           "questionNo": "1",
+          "workSteps": "简洁独立求解步骤（务必先算完再给出 correctAnswer 与 aiVerdict）",
+          "correctAnswer": "必须严格抄自 workSteps 的最终结果",
           "studentAnswer": "B",
-          "correctAnswer": "C",
           "originalMark": "unmarked|correct|wrong",
           "aiVerdict": "correct|wrong|uncertain",
           "discrepancy": "none|missed_error|false_wrong",
@@ -230,17 +233,17 @@ ${kpSummary}
       "needsTagging": false,
       "taggingReason": "若原图模糊、学科/知识点不确定或存在判题疑点则置 needsTagging=true 并说明原因",
       "questionText": "清晰清洗后的完整题干（数学/物理/化学公式统一使用 KaTeX $...$ 包裹，选择题保留选项）",
+      "solutionSteps": ["第一步...", "第二步...（只保留最终确认无误的干净步骤，严禁出现“等等、重新核对、重新计算”等草稿独白！）"],
+      "correctAnswer": "必须与 solutionSteps 最后一步结论完全一致的简洁标准答案",
       "wrongAnswer": "学生手写原答案与错因分析",
-      "correctAnswer": "简洁正确答案",
-      "solutionSteps": ["第一步...", "第二步..."],
       "mnemonic": "1句朗朗上口的避坑口诀",
       "pitfalls": ["易错点1（具体说明最容易踩的坑）", "易错点2"],
       "variants": [
         {
           "type": "同源换数|逆向题|拔高题",
           "question": "1道举一反三变式题干（公式用 $...$）",
-          "answer": "答案",
-          "analysis": "简明解析"
+          "analysis": "简明解析（先写解析再写 answer）",
+          "answer": "答案"
         }
       ]
     }
@@ -268,7 +271,9 @@ ${kpSummary}
 4. **学科与学段**：科普/科学竞赛/自然/生物/实验常识类试卷请归入 subject="科学"；高于当前年级（${ctx.userProfile.currentGrade}）的内容标记 isAdvanced=true 并填写对应 grade。
 5. **纯感悟与语音**：纯反思、方法总结归入 reflections；语音录音请先听写核心内容再判断归入 mistakes 或 reflections。
 6. **先归档后补标原则**：若图片模糊、反光、字迹难以辨认，或无法确定所属学科/具体知识点，请**不要丢弃该题，也不要报错中断**，仍按 mistakes 输出并设置 needsTagging=true 及简要 taggingReason，让孩子或家长入库后一键补标。
-7. **控制输出精简完整**：为了避免 JSON 过长截断，答对题的 briefReason 可留空字符串 ""；每道错题生成 1 道高质量 variant 即可，确保整段 JSON 语法完整闭合。`;
+7. **控制输出精简完整**：为了避免 JSON 过长截断，答对题的 briefReason 可留空字符串 ""；每道错题生成 1 道高质量 variant 即可，确保整段 JSON 语法完整闭合。
+8. **先算再判与数学等价判对（严禁误判）**：判断每题正误前必须在 workSteps/solutionSteps 中完整求解并验算；若发现自己中间算错，只输出修正后的干净最终步骤与最终答案，严禁自相矛盾。学生答案与标准答案在数学上等价时（如 "-4x+30" 与 "30-4x"、"6" 与 "6天/6小时/6 h"、"0.5" 与 "1/2"、"m=-3" 与 "-3"），必须判 aiVerdict="correct"，**严禁**收入 mistakes。
+9. **JSON LaTeX 双反斜杠转义**：在 JSON 字符串内输出所有 LaTeX 命令时必须双写反斜杠（例如 "\\\\frac{3}{15}"、"\\\\div"、"\\\\times"、"\\\\text{ h}"），禁止写成单反斜杠以免被 JSON 解析破坏。`;
 }
 
 async function hydratePayload(
@@ -414,21 +419,22 @@ async function hydratePayload(
       errorDimension: normalizeDimension(rm.errorDimension),
       errorTag: rm.errorTag?.trim() || (tagCheck.needsTagging ? '待补标' : '待强化要点'),
       source: rm.source?.trim() || sourceItem?.sourceLabel || '多端收集箱',
-      questionText:
+      questionText: sanitizeMathText(
         rm.questionText?.trim() ||
-        sourceItem?.content ||
-        '（已上传原卷图片，待补充题干）',
+          sourceItem?.content ||
+          '（已上传原卷图片，待补充题干）',
+      ),
       originalImageUrl: compactImageUrl,
-      wrongAnswer: rm.wrongAnswer?.trim() || '待结合原卷核对原错解。',
-      correctAnswer: rm.correctAnswer?.trim() || '详见分步解析',
+      wrongAnswer: sanitizeMathText(rm.wrongAnswer?.trim() || '待结合原卷核对原错解。'),
+      correctAnswer: sanitizeMathText(rm.correctAnswer?.trim() || '详见分步解析'),
       solutionSteps:
         Array.isArray(rm.solutionSteps) && rm.solutionSteps.length > 0
-          ? rm.solutionSteps
+          ? rm.solutionSteps.map((s) => sanitizeMathText(String(s)))
           : ['请对照题干条件与公式逐步演算核对。'],
-      mnemonic: rm.mnemonic?.trim() || '先圈关键词辨清题意，再动笔逐步演算。',
+      mnemonic: sanitizeMathText(rm.mnemonic?.trim() || '先圈关键词辨清题意，再动笔逐步演算。'),
       pitfalls: Array.isArray(rm.pitfalls)
         ? rm.pitfalls
-            .map((p) => (typeof p === 'string' ? p.trim() : ''))
+            .map((p) => (typeof p === 'string' ? sanitizeMathText(p.trim()) : ''))
             .filter(Boolean)
             .slice(0, 3)
         : undefined,
@@ -441,11 +447,13 @@ async function hydratePayload(
                 v.type === '逆向题' || v.type === '拔高题'
                   ? v.type
                   : '同源换数',
-              question:
+              question: sanitizeMathText(
                 v.question?.trim() || '请根据本题思路自编一道换数题并求解。',
-              answer: v.answer?.trim() || '自行核验',
-              analysis:
+              ),
+              answer: sanitizeMathText(v.answer?.trim() || '自行核验'),
+              analysis: sanitizeMathText(
                 v.analysis?.trim() || '保持解题步骤一致，更换数据后回代验证。',
+              ),
             }))
           : [],
       status: 'pending',
@@ -466,7 +474,12 @@ async function hydratePayload(
     createdAt: today,
   }));
 
-  return { gradingAudits, mistakes, reflections };
+  const reconciled = reconcileOrganizedResult(gradingAudits, mistakes);
+  return {
+    gradingAudits: reconciled.gradingAudits,
+    mistakes: reconciled.mistakes,
+    reflections,
+  };
 }
 
 function extractGeminiText(data: {
@@ -807,7 +820,7 @@ async function callGeminiOrganizeSingleBatch(
   );
   const rawText = extractGeminiText(data);
   if (!rawText) throw new Error('Gemini 未返回有效内容');
-  const parsed = JSON.parse(stripJsonFence(rawText)) as RawAIPayload;
+  const parsed = JSON.parse(repairJsonLatexEscapes(stripJsonFence(rawText))) as RawAIPayload;
   return await hydratePayload(parsed, batchItems, ctx);
 }
 
@@ -991,7 +1004,7 @@ async function callOpenAIOrganize(
   };
   const rawText = data.choices?.[0]?.message?.content ?? '';
   if (!rawText) throw new Error('OpenAI 未返回有效内容');
-  const parsed = JSON.parse(stripJsonFence(rawText)) as RawAIPayload;
+  const parsed = JSON.parse(repairJsonLatexEscapes(stripJsonFence(rawText))) as RawAIPayload;
   return await hydratePayload(parsed, items, ctx);
 }
 

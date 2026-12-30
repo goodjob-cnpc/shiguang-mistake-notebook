@@ -24,6 +24,8 @@ import type {
 } from '../types/schema.ts';
 import { formatGradeDisplay, getStageByGrade } from '../types/schema.ts';
 import { createInitialReviewState, getLocalTodayIso } from './reviewQueue.ts';
+import { isAnswerEquivalent } from './answerMatch.ts';
+import { repairJsonLatexEscapes } from './latexSanitizer.ts';
 
 export const MAX_SPRINT_GUIDES = 12;
 export const MAX_DIAGNOSTIC_TOPICS_PER_RUN = 6;
@@ -84,7 +86,10 @@ export function isSprintAnswerCorrect(
     const normPicked = normalizeMcqAnswer(cleanPicked, question.options);
     return normPicked.toUpperCase() === normAns.toUpperCase();
   }
-  return cleanPicked.toLowerCase() === String(question.answer ?? '').trim().toLowerCase();
+  return (
+    cleanPicked.toLowerCase() === String(question.answer ?? '').trim().toLowerCase() ||
+    isAnswerEquivalent(cleanPicked, String(question.answer ?? ''))
+  );
 }
 
 const MATCH_STOP_CHARS = new Set([
@@ -190,9 +195,9 @@ export function extractJsonObjectText(raw: string): string {
   const firstBrace = candidate.indexOf('{');
   const lastBrace = candidate.lastIndexOf('}');
   if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) {
-    return candidate.slice(firstBrace, lastBrace + 1);
+    return repairJsonLatexEscapes(candidate.slice(firstBrace, lastBrace + 1));
   }
-  return candidate;
+  return repairJsonLatexEscapes(candidate);
 }
 
 function normalizeFrequency(value: unknown): ExamFrequency {
@@ -330,8 +335,8 @@ JSON 格式要求：
     {
       "question": "典型易错题题干（尽量给出 A/B/C/D 选项方便在线自测）",
       "options": ["A. ...", "B. ...", "C. ...", "D. ..."],
+      "analysis": "先写简明分步解析，核验 A/B/C/D 再定 answer",
       "answer": "A",
-      "analysis": "简明分步解析",
       "pitfallTip": "本题专治哪个踩坑点"
     }
   ]
@@ -914,8 +919,8 @@ ${MCQ_CONSISTENCY_RULE}
       "tier": "概念辨析 | 典型应用 | 易错陷阱",
       "question": "精炼清晰的题干",
       "options": ["A. ...", "B. ...", "C. ...", "D. ..."],
+      "analysis": "先写简明解析核验四项，再得出唯一的 answer 字母",
       "answer": "A",
-      "analysis": "简明解析，结论字母必须与 answer 完全一致",
       "pitfallTip": "本题专测的易错点提示"
     }
   ]
